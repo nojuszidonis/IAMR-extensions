@@ -1,0 +1,121 @@
+#*******************************************************************************
+# RAYLEIGH-BENARD
+#*******************************************************************************
+
+
+# Lid-driven cavity in prob_init.cpp
+prob.probtype = 777
+nojus.velocity_multiplier = 1.0
+nojus.time_multiplier = 0
+prob.interface = 1.0
+
+
+eb2.geom_type = Triangle
+triangle.point_two = 0.01 0.0
+triangle.point_one = 1.0 0.5
+triangle.point_three = 1.99 0.0
+
+# RESOLUTION
+amr.n_cell = 128 128
+amr.max_level = 0
+amr.ref_ratio = 2 4 # doesnt do anything here
+
+amr.refinement_indicators = box
+amr.custom = 0
+amr.box.in_box_lo = 0.85 0.0
+amr.box.in_box_hi = 1.15 2.0
+
+# Refinement criterion, use temperature
+
+
+
+# PROBLEM GEOMETRY
+geometry.coord_sys = 0
+geometry.is_periodic = 1 0
+geometry.prob_lo = 0.0 0.0
+geometry.prob_hi = 2.0 2.00
+
+# DOMAIN BOUNDARY CONDITIONS 5 = no slip wall 4 = slip wall 1 = inflow
+ns.lo_bc = 0 1
+ns.hi_bc = 0 1
+
+ylo.temp = 1.0
+yhi.temp = 0.0
+
+xlo.temp = 1.0
+xhi.temp = 0.0
+
+
+# TEMPERATURE
+ns.do_temp= 1
+ns.thermal_incompressibility = 1
+ns.bousinessq = 1
+ns.temp_cond_coef = 1.0
+ns.Ra = 1.25e4
+
+# OTHER PHYSICS
+ns.gravity = -9.81
+ns.vel_visc_coef = 0.71
+ns.scal_diff_coefs = 0
+
+
+# TIME STEPPING
+max_step = 100000
+stop_time = 1409999999999999973925058290173654073344.000000
+ns.stop_when_steady = 1
+ns.steady_tol = 1e-18
+
+
+ns.cfl = 0.1
+ns.init_dt = 1e-6
+ns.init_shrink = 1e-4
+ns.dt_cutoff = 1e-12
+
+# PLOTFILES
+amr.plot_int = 100
+amr.plot_per = -1
+amr.plot_file = RB2triangular/plt16
+amr.plot_vars = ALL
+amr.derive_plot_vars    = mag_vort   diveru   avg_pressure
+
+
+
+# GRIDDING
+amr.max_grid_size = 32
+amr.blocking_factor = 32
+
+# VERBOSITY
+ns.v = 1
+ns.amr = 0
+nodal_proj.verbose = 0
+mac_proj.verbose = 0
+
+
+# VOLUME-OF-FLUID
+vof.status = 1
+
+# NEEDED FOR PROPER RA - BETA
+ vof.fluid1.density = 1.0
+vof.fluid1.viscosity = 0.05
+vof.fluid1.cp = 1.0
+vof.fluid1.lambda = 0.01
+
+# ---
+vof.fluid2.density = 0.01
+vof.fluid2.viscosity = 1.5
+vof.fluid2.cp = 1.00 # 0.01
+vof.fluid2.lambda = 0.0001 # 0.01
+
+
+
+nodal_proj.proj_tol      = 1e-8     # default: 1e-12
+nodal_proj.proj_abs_tol  = 1e-11     # default: 1e-16
+
+mac_proj.mac_tol         = 1e-10     # default: 1e-12
+mac_proj.mac_abs_tol     = 1e-14     # default: 1e-16
+
+nodal_proj.maxiter         = 200     # default: 100
+nodal_proj.bottom_maxiter  = 200     # default: 100
+
+mac_proj.maxiter           = 300     # default: 200
+mac_proj.bottom_maxiter    = 300     # default: 200

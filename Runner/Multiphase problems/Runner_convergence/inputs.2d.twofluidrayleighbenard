@@ -1,0 +1,104 @@
+#*******************************************************************************
+# TWO-FLUID RAYLEIGH BENARD
+#*******************************************************************************
+
+
+# Lid-driven cavity in prob_init.cpp
+prob.probtype = 96
+prob.interface = 50 # ratio of fluid 1 and fluid 2 vertically
+
+eb2.geom_type = all_regular
+# RESOLUTION
+amr.n_cell = 64 64
+amr.max_level = 0
+amr.custom = 0
+amr.refinement_indicators = box
+
+amr.box.in_box_lo = 0.0 0.75
+amr.box.in_box_hi = 1.0 1.25
+
+
+
+
+
+# PROBLEM GEOMETRY
+geometry.coord_sys = 0
+geometry.is_periodic = 0 0
+geometry.prob_lo = 0.0 0.0
+geometry.prob_hi = 1.0 1.0
+
+# DOMAIN BOUNDARY CONDITIONS 5 = no slip wall 4 = slip wall 1 = inflow
+
+
+ns.lo_bc = 5 1
+ns.hi_bc = 5 1
+ylo.temp = 1.0
+yhi.temp = 0.0
+
+
+
+
+
+# TEMPERATURE
+ns.do_temp= 1
+ns.thermal_incompressibility = 1
+ns.bousinessq = 1
+ns.temp_cond_coef = 1.00
+ns.Ra = 1e4
+
+# OTHER PHYSICS
+ns.gravity = -9.81
+ns.vel_visc_coef = 1.0
+ns.scal_diff_coefs = 0.0
+
+
+# TIME STEPPING
+max_step = 100000000
+stop_time = 5000
+ns.stop_when_steady = 0
+ns.steady_tol = 1e-13
+
+
+
+ns.fixed_dt = -1
+ns.cfl = 0.1
+ns.init_dt = 1.0
+ns.init_shrink = 1e-3
+ns.max_change = 1.00000001
+ns.dt_cutoff = 1e-12
+
+# PLOTFILES
+amr.plot_int = -1
+amr.plot_per = 0.01
+amr.plot_file = ../Results/twofluidrayleighbenard/plt64
+amr.plot_vars = ALL
+amr.derive_plot_vars = mag_vort
+
+# GRIDDING
+amr.max_grid_size = 32
+amr.blocking_factor = 32
+
+# VERBOSITY
+ns.v = 1
+ns.amr = 0
+nodal_proj.verbose = 0
+mac_proj.verbose = 0
+
+
+prob.interface = 0.5
+# VOLUME-OF-FLUID
+vof.status = 1
+vof.fluid1.density = 1.0
+vof.fluid1.viscosity = 1.0
+vof.fluid1.cp = 1.0
+vof.fluid1.lambda = 1.0
+vof.fluid2.density = 1.0
+vof.fluid2.viscosity = 1.0
+vof.fluid2.cp = 1.0
+vof.fluid2.lambda = 1.0
+
+
+# amr.restart 			= chk01111
+
+#nodal_proj.proj_tol = 1.e-6
+#nodal_proj.proj_abs_tol = 1.e-6

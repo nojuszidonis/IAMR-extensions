@@ -1,0 +1,176 @@
+#*******************************************************************************
+# INPUTS.2D.EBRectangle
+#*******************************************************************************
+
+#*******************************************************************************
+# WHEN SHOULD THE SIMULATION STOP?
+#*******************************************************************************
+# Maximum number of timesteps to be taken, if stop_time is not reached first.
+max_step 				= 20000000
+# Time at which calculation stops, if max_step is not reached first.
+stop_time 				= 1.00
+# Stop simulation when we reach steady-state?
+ns.stop_when_steady 	                = 0
+ns.steady_tol 			        = 1.0e-5
+prob.interface = 1.0
+ns.do_temp= 1
+ns.thermal_incompressibility = 1
+ns.temp_cond_coef = 1.00
+
+#*******************************************************************************
+# CFL 
+#*******************************************************************************
+
+ns.cfl  		= 0.8  # CFL number used to set dt
+ns.init_dt = 0.001
+#ns.init_shrink       	= 1.0  # factor which multiplies the very first time step
+#ns.change_max 	      	 = 1.1  # maximum change for dt
+#ns.max_change = 1.1
+
+# Turn off IAMR's initialization procedure to check initial conditions
+# ns.init_iter 	         = 1    # number of initial iterations
+# ns.do_init_proj         = 1    # do initial projection
+
+#*******************************************************************************
+# FLUID PROPERTIES 
+#*******************************************************************************
+
+# Viscosity coefficient 
+ns.vel_visc_coef     	= 0.08 #0.001
+# Forcing term defaults to  rho * abs(gravity) "down"
+ns.gravity           	= 0.0
+# Diffusion coefficient for first scalar
+ns.scal_diff_coefs   	= 0.0
+
+#*******************************************************************************
+# GRID AND GEOMETRY
+#*******************************************************************************
+
+# Number of cells in each coordinate direction at the coarsest level
+amr.n_cell 			= 256 256
+amr.max_grid_size		= 128
+
+# Set to 0 if x-y coordinate system, set to 1 if r-z.
+geometry.coord_sys   	=  0
+# Physical dimensions of the low end of the domain.
+geometry.prob_lo = 0.0 0.0
+# Physical dimensions of the high end of the domain.
+geometry.prob_hi =  1.0  1.0
+# Set to 1 if periodic in that direction
+geometry.is_periodic 	=  0 0
+
+# Embedded Boundary options
+#eb2.geom_type = all_regular
+
+eb2.geom_type = Rectangle
+eb2.temp = 15.0
+eb2.flux = 1.0
+
+rectangle.point_one   = 0.0 0.0   # bottom-left
+rectangle.point_two   = 0.5 0.0   # bottom-right
+rectangle.point_three = 0.25 1.0   # top-right
+rectangle.point_four  = 0.0 1.0   # top-left
+
+eb2.sphere_has_fluid_inside = 0
+
+#*******************************************************************************
+# BOUNDARY CONDITIONS
+#*******************************************************************************
+
+# 0 = Interior/Periodic  3 = Symmetry
+# 1 = Inflow             4 = SlipWall
+# 2 = Outflow            5 = NoSlipWall
+
+# Boundary conditions on the low end of the domain.
+ns.lo_bc 	         	= 5 5
+# Boundary conditions on the high end of the domain.
+ns.hi_bc   	         	= 5 5
+
+#yhi.velocity =   0.0 0.0 0.0
+#ylo.temp = 1.0
+#yhi.temp = 1.0
+#xlo.temp = 1.0
+xhi.temp = 10.0
+
+#*******************************************************************************
+# Problem parameters
+#*******************************************************************************
+
+prob.probtype = 93
+# set up shear layer along y-direction
+prob.direction = 1
+prob.blob_center = 0.5 0.5
+prob.blob_radius = 0.00 # 0.15
+prob.density_ic = 1.0
+velocity_x = 0.0
+velocity_y = 0.0
+
+
+be_cn_theta = 0.5
+
+#*******************************************************************************
+# AMR
+#*******************************************************************************
+
+# Maximum level (defaults to 0 for single level calculation)
+amr.max_level		 	= 0
+# Refinement criterion, presence of tracer
+amr.refinement_indicators =  vorticity_indicator
+
+
+amr.vorticity_indicator.field_name    = mag_vort
+amr.vorticity_indicator.value_greater = 1.0  
+# Interval (in number of level l timesteps) between regridding
+amr.regrid_int			= 1 
+# Refinement ratio as a function of level
+amr.ref_ratio		 	= 2 2 2 2
+# Factor by which grids must be coarsenable.
+amr.blocking_factor  	= 8
+# Grid efficiency (defaults to .70)
+amr.grid_eff = 0.75
+
+#*******************************************************************************
+# PLOTTING AND CHECKPOINTS
+#*******************************************************************************
+
+# Choose which quantities to write to plot file
+amr.plot_vars    		= ALL
+amr.derive_plot_vars 		= mag_vort 
+
+# Interval (in number of coarse timesteps) between plot files
+amr.plot_file = ../Results/ebrectangle/plt64
+amr.plot_int			= -1
+amr.plot_per			= 0.005
+
+vof.status = 0
+
+# Interval (in number of coarse timesteps) between checkpoint(restart) files
+amr.check_file 			= chk
+amr.check_int			= 2900
+# Continue from checkpoint 
+# amr.restart 			= chk02900
+
+
+
+#*******************************************************************************
+# VERBOSITY
+#*******************************************************************************
+
+amr.v 	            	= 1 	# AMR (top-level)
+ns.v  	            	= 1 	# NavierStokes
+diffuse.v 	       	= 0 	# Diffusion
+nodal_proj.verbose     	= 0 	# Projection
+
+#*******************************************************************************
+# PROJECTION SETTINGS
+#*******************************************************************************
+
+# Usually default values work well
+#nodal_proj.proj_tol = 1.e-12
+#nodal_proj.proj_abs_tol = 1.e-15
+nodal_proj.proj_tol = 1.e-12
+nodal_proj.proj_abs_tol = 1.e-14
+
+
+
+amrex.fork.output_format = vtk

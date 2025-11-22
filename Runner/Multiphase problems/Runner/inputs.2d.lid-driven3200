@@ -1,0 +1,67 @@
+#*******************************************************************************
+# LID-DRIVEN CAVITY CUSTOM
+#*******************************************************************************
+
+
+# Lid-driven cavity in prob_init.cpp
+prob.probtype = 91
+
+
+# RESOLUTION
+amr.n_cell = 256 256
+amr.max_level = 0
+amr.ref_ratio = 2 4 # doesnt do anything here
+
+# PROBLEM GEOMETRY
+geometry.coord_sys = 0
+geometry.is_periodic = 0 0
+geometry.prob_lo = 0.0 0.0
+geometry.prob_hi = 1.0 1.0
+
+# DOMAIN BOUNDARY CONDITIONS 5 = no slip wall 4 = slip wall 1 = inflow
+ns.lo_bc = 5 5
+ns.hi_bc = 5 5  
+yhi.velocity =   1.0 0.0 0.0
+#yhi.dens = 1.0
+
+# TEMPERATURE
+ns.do_temp= 1
+ns.thermal_incompressibility = 1
+ns.bousinessq = 0
+ns.temp_cond_coef = 1.0
+#ns.Ra = 1e5
+
+# OTHER PHYSICS
+ns.gravity = 0.0
+ns.vel_visc_coef = 0.0003125
+ns.scal_diff_coefs = 0.0
+
+
+# TIME STEPPING
+max_step = 10000
+stop_time = -1
+ns.stop_when_steady = 1
+ns.steady_tol = 1e-6
+
+
+ns.fixed_dt = -1
+ns.cfl = 0.8
+ns.init_dt = 1e-5
+ns.dt_cutoff = 1e-9
+
+# PLOTFILES
+amr.plot_int = -1
+amr.plot_per = -1
+amr.plot_file = ../Results/lid-driven3200/plt256
+amr.plot_vars = ALL
+amr.derive_plot_vars = mag_vort
+
+# GRIDDING
+amr.max_grid_size = 32
+
+# VERBOSITY
+ns.v = 1
+ns.amr = 0
+nodal_proj.verbose = 0
+mac_proj.verbose = 0
+
