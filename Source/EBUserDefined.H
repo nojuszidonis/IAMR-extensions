@@ -1,16 +1,14 @@
 #ifndef IAMR_EBUSERDEFINED_H_
 #define IAMR_EBUSERDEFINED_H_
-
+#include <AMReX.H>
 using namespace amrex;
 
 #ifdef AMREX_USE_EB
 #include <AMReX_EB2.H>
 #include <AMReX_EB2_IF.H>
-void
-EBUserDefined(const Geometry& /*geom*/,
-              const int /*required_coarsening_level*/,
-              const int /*max_coarsening_level*/)
-{
+void EBUserDefined(const Geometry& /*geom*/,
+                   const int /*required_coarsening_level*/,
+                   const int /*max_coarsening_level*/) {
     // ParmParse your geometry parameters
 
     // Build geometry pieces using EB2::* methods

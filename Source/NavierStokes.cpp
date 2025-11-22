@@ -1,41 +1,288 @@
-#include <unistd.h>
-#include <AMReX_Geometry.H>
+
 #include <AMReX_Extrapolater.H>
+#include <AMReX_Geometry.H>
 #include <AMReX_ParmParse.H>
 #include <AMReX_buildInfo.H>
-#include <AMReX_BLProfiler.H>
-#include <NavierStokes.H>
 #include <NS_util.H>
+#include <NavierStokes.H>
 #include <iamr_constants.H>
+#include <unistd.h>
 
 #ifdef BL_USE_VELOCITY
-#include <AMReX_DataServices.H>
 #include <AMReX_AmrData.H>
+#include <AMReX_DataServices.H>
 #endif
 
 #ifdef AMREX_USE_EB
 #include <AMReX_EBMultiFabUtil.H>
 #endif
 
+bool change_one = true;
+bool change_two = true;
+bool change_three = true;
+bool change_four = true;
+bool change_five = true;
 
 using namespace amrex;
 
 int NavierStokes::set_plot_coveredCell_val = 1;
 
-namespace
-{
-    bool initialized = false;
+namespace {
+bool initialized = false;
 }
 
-Vector<AMRErrorTag> NavierStokes::errtags;
-GpuArray<GpuArray<Real, NavierStokes::NUM_STATE_MAX>, AMREX_SPACEDIM*2> NavierStokes::m_bc_values;
 
-void
-NavierStokes::Initialize ()
-{
+inline void SetConstantVelocity(MultiFab& velocity_mf, const Geometry& geom) {
+    for (MFIter mfi(velocity_mf); mfi.isValid(); ++mfi) {
+        const Box& bx = mfi.growntilebox();
+        auto const& state = velocity_mf.array(mfi);
+        const auto dx = geom.CellSizeArray();
+        const auto problo = geom.ProbLoArray();
+
+
+        amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            Real x = problo[0] + (i + 0.5) * dx[0];
+            Real y = problo[1] + (j + 0.5) * dx[1];
+
+
+            if (1 == 1) {
+                state(i, j, k, Xvel + 0) = 0.5 - y;  // u
+                state(i, j, k, Xvel + 1) = x - 0.5;  // v
+            } else {
+                state(i, j, k, Xvel + 0) = y > 0.5 ? 1.0 : -1.0;
+                state(i, j, k, Xvel + 1) = 0.0;  // v
+            }
+        });
+    }
+}
+
+inline void ReinitializeTracer(MultiFab& scalar_mf, const Geometry& geom, Real density1, Real density2, int dummy) {
+    const int tracer_comp = NavierStokes::Tracer2;
+    return;
+
+    for (MFIter mfi(scalar_mf); mfi.isValid(); ++mfi) {
+        const Box& bx = mfi.growntilebox();
+        auto const& scal = scalar_mf.array(mfi);
+        const auto dx = geom.CellSizeArray();
+        const auto problo = geom.ProbLoArray();
+
+        amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+            Real y = problo[1] + (j + 0.5) * dx[1];
+            Real dy = dx[1];
+            Real interface_width = 0.02;
+            Real phi = 1 - 0.5 * (1.0 + std::tanh((y - 1.0) / interface_width));
+            scal(i, j, k, Density + 1) = phi;
+            scal(i, j, k, Density) = phi * density1 + (1.0 - phi) * density2;
+        });
+    }
+}
+
+// inline void ReinitializeTracer(MultiFab& scalar_mf, const Geometry& geom, Real density1, Real density2) {
+//     const int tracer_comp = NavierStokes::Tracer;
+
+//     static bool initialized = false;
+//     static std::unique_ptr<MultiFab> reference_tracer;
+//     static std::unique_ptr<MultiFab> reference_density;
+
+//     if (!initialized) {
+//         // First call: Store reference values
+//         reference_tracer = std::make_unique<MultiFab>(scalar_mf.boxArray(), scalar_mf.DistributionMap(), 1, scalar_mf.nGrow(), MFInfo(), scalar_mf.Factory());
+//         reference_density = std::make_unique<MultiFab>(scalar_mf.boxArray(), scalar_mf.DistributionMap(), 1, scalar_mf.nGrow(), MFInfo(), scalar_mf.Factory());
+
+//         for (MFIter mfi(scalar_mf); mfi.isValid(); ++mfi) {
+//             const Box& bx = mfi.validbox();
+//             auto const& ref_trac = reference_tracer->array(mfi);
+//             auto const& ref_dens = reference_density->array(mfi);
+//             auto const& scal = scalar_mf.array(mfi);
+
+//             amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+//                 ref_trac(i, j, k) = scal(i, j, k, tracer_comp);
+//                 ref_dens(i, j, k) = scal(i, j, k, Density);
+//             });
+//         }
+
+//         initialized = true;
+//     }
+
+
+//     for (MFIter mfi(scalar_mf); mfi.isValid(); ++mfi) {
+//         const Box& bx = mfi.validbox();
+//         auto const& scal = scalar_mf.array(mfi);
+//         auto const& ref_trac = reference_tracer->array(mfi);
+//         auto const& ref_dens = reference_density->array(mfi);
+
+//         amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+//             scal(i, j, k, tracer_comp) = ref_trac(i, j, k);
+//             scal(i, j, k, Density) = ref_dens(i, j, k);
+//         });
+//     }
+// }
+
+// inline void ReinitializeTracer(MultiFab& scalar_mf, const Geometry& geom,
+//                                Real density1, Real density2,
+//                                int timestep, int reset_interval = 1) {
+//     const int tracer_comp = NavierStokes::Tracer;
+
+//     static bool initialized = false;
+//     static std::unique_ptr<MultiFab> reference_tracer;
+//     static std::unique_ptr<MultiFab> reference_density;
+
+
+//     if (!initialized) {
+//         reference_tracer = std::make_unique<MultiFab>(scalar_mf.boxArray(), scalar_mf.DistributionMap(), 1, scalar_mf.nGrow(), MFInfo(), scalar_mf.Factory());
+//         reference_density = std::make_unique<MultiFab>(scalar_mf.boxArray(), scalar_mf.DistributionMap(), 1, scalar_mf.nGrow(), MFInfo(), scalar_mf.Factory());
+//         initialized = true;
+//     }
+
+//     // if (timestep % reset_interval == 0) {
+
+//     //     reference_tracer = std::make_unique<MultiFab>(scalar_mf.boxArray(), scalar_mf.DistributionMap(), 1, scalar_mf.nGrow(), MFInfo(), scalar_mf.Factory());
+//     //     reference_density = std::make_unique<MultiFab>(scalar_mf.boxArray(), scalar_mf.DistributionMap(), 1, scalar_mf.nGrow(), MFInfo(), scalar_mf.Factory());
+//     // }
+
+
+//     for (MFIter mfi(scalar_mf); mfi.isValid(); ++mfi) {
+//         const Box& bx = mfi.validbox();
+//         auto const& scal = scalar_mf.array(mfi);
+//         auto const& ref_trac = reference_tracer->array(mfi);
+//         auto const& ref_dens = reference_density->array(mfi);
+
+//         amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+//             scal(i, j, k, Density + 1) = ref_trac(i, j, k);
+//             scal(i, j, k, Density) = ref_dens(i, j, k);
+//         });
+//     }
+// }
+
+
+// void ResetInterfaceColumnwise(MultiFab& mf, const Geometry& geom, Real width_factor = 0.01) {
+//     const int comp = NavierStokes::Tracer;
+//     const auto dx = geom.CellSizeArray();
+//     const auto problo = geom.ProbLoArray();
+
+//     for (MFIter mfi(mf); mfi.isValid(); ++mfi) {
+//         const Box& bx = mfi.validbox();
+//         auto const& arr = mf.array(mfi);
+
+//         const int klo = bx.smallEnd(2);
+//         const int khi = bx.bigEnd(2);
+
+//         amrex::ParallelFor(bx, [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+//             // This loop just zeroes out; we will rebuild below
+//             arr(i, j, k, comp) = 0.0;
+//         });
+
+//         // Loop over i,j columns to reset profile
+//         for (int i = bx.smallEnd(0); i <= bx.bigEnd(0); ++i) {
+//             for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
+//                 // Compute total volume and centroid
+//                 Real vol_sum = 0.0;
+//                 Real z_centroid = 0.0;
+
+//                 for (int k = klo; k <= khi; ++k) {
+//                     Real z = problo[2] + (k + 0.5) * dx[2];
+//                     Real alpha = arr(i, j, k, comp);
+//                     vol_sum += alpha;
+//                     z_centroid += alpha * z;
+//                 }
+
+//                 Print() << "z_centroid = " << z_centroid << std::endl;
+
+//                 if (vol_sum > 1e-12) {
+//                     z_centroid /= vol_sum;
+
+//                     Real interface_width = width_factor * dx[2];
+
+//                     for (int k = klo; k <= khi; ++k) {
+//                         Real z = problo[2] + (k + 0.5) * dx[2];
+//                         arr(i, j, k, comp) = 0.5 * (1.0 + std::tanh((z - z_centroid) / interface_width));
+//                     }
+//                 }
+//             }
+//         }
+//     }
+// }
+
+
+
+Vector<AMRErrorTag> NavierStokes::errtags;
+GpuArray<GpuArray<Real, NavierStokes::NUM_STATE_MAX>, AMREX_SPACEDIM * 2> NavierStokes::m_bc_values;
+// N. ZIDONIS: Initializes VOF variables
+void NavierStokes::VOF_Initialize() {
+    ParmParse pp("vof");
+
+
+
+    if (!pp.query("status", VOF_status)) {
+        Print() << "VOF_status = 0 needs to be enforced for DEFAULT methodology! " << std::endl;
+        amrex::Abort();
+    } else {
+        Print() << "VOF_status = " << VOF_status << std::endl;
+    }
+
+    if (VOF_status == 0) {
+        amrex::Print() << "//////////////////////////////////////////////////////" << std::endl;
+        amrex::Print() << "SINGLE=FLUID FORMULATION IS USED:" << std::endl;
+        amrex::Print() << "//////////////////////////////////////////////////////" << std::endl;
+        return;
+    }
+
+    if (!pp.query("fluid1.density", fluid1.density)) {
+        Print() << "VOF ERROR: vof.fluid1.density needs to be defined" << std::endl;
+        amrex::Abort();
+    }
+
+    if (!pp.query("fluid1.viscosity", fluid1.viscosity)) {
+        Print() << "VOF ERROR: vof.fluid1.viscosity needs to be defined" << std::endl;
+        amrex::Abort();
+    }
+
+    if (!pp.query("fluid1.cp", fluid1.cp)) {
+        Print() << "VOF ERROR: vof.fluid1.cp needs to be defined" << std::endl;
+        amrex::Abort();
+    }
+
+    if (!pp.query("fluid1.lambda", fluid1.lambda)) {
+        Print() << "VOF ERROR: vof.fluid1.lambda needs to be defined" << std::endl;
+        amrex::Abort();
+    }
+
+
+
+    if (!pp.query("fluid2.density", fluid2.density)) {
+        Print() << "VOF ERROR: vof.fluid2.density needs to be defined" << std::endl;
+        amrex::Abort();
+    }
+
+    if (!pp.query("fluid2.viscosity", fluid2.viscosity)) {
+        Print() << "VOF ERROR: vof.fluid2.viscosity needs to be defined" << std::endl;
+        amrex::Abort();
+    }
+
+    if (!pp.query("fluid2.cp", fluid2.cp)) {
+        Print() << "VOF ERROR: vof.fluid2.cp needs to be defined" << std::endl;
+        amrex::Abort();
+    }
+
+    if (!pp.query("fluid2.lambda", fluid2.lambda)) {
+        Print() << "VOF ERROR: vof.fluid2.lambda needs to be defined" << std::endl;
+        amrex::Abort();
+    }
+
+    amrex::Print() << "//////////////////////////////////////////////////////" << std::endl;
+    amrex::Print() << "VOF INITIALIZED WITH VALUES:" << std::endl;
+    amrex::Print() << std::setw(10) << "Property" << std::setw(15) << "Fluid 1" << std::setw(15) << "Fluid 2" << std::endl;
+    amrex::Print() << std::setw(10) << "density" << std::setw(15) << fluid1.density << std::setw(15) << fluid2.density << std::endl;
+    amrex::Print() << std::setw(10) << "cp" << std::setw(15) << fluid1.cp << std::setw(15) << fluid2.cp << std::endl;
+    amrex::Print() << std::setw(10) << "lambda" << std::setw(15) << fluid1.lambda << std::setw(15) << fluid2.lambda << std::endl;
+    amrex::Print() << std::setw(10) << "viscosity" << std::setw(15) << fluid1.viscosity << std::setw(15) << fluid2.viscosity << std::endl;
+    amrex::Print() << "//////////////////////////////////////////////////////" << std::endl;
+}
+void NavierStokes::Initialize() {
     if (initialized) return;
 
     NavierStokesBase::Initialize();
+
 
     //
     // Set number of state variables.
@@ -57,29 +304,85 @@ NavierStokes::Initialize ()
 
     NavierStokes::Initialize_diffusivities();
 
+    NavierStokes::VOF_Initialize();
+
     amrex::ExecOnFinalize(NavierStokes::Finalize);
+
 
     initialized = true;
 }
 
-void
-NavierStokes::Initialize_bcs ()
-{
+
+amrex::Real NavierStokes::VOF_AVERAGING(const std::string& variable, std::string averagingtype, amrex::Real volfrac) {
+    amrex::Real value1 = 0.0;
+    amrex::Real value2 = 0.0;
+
+    if (volfrac > 1.0)
+        volfrac = 1.0;
+    else if (volfrac < 0.0)
+        volfrac = 0.0;
+
+    if (variable == "density") {
+        value1 = fluid1.density;
+        value2 = fluid2.density;
+    } else if (variable == "cp") {
+        value1 = fluid1.cp;
+        value2 = fluid2.cp;
+    } else if (variable == "lambda") {
+        value1 = fluid1.lambda;
+        value2 = fluid2.lambda;
+    } else if (variable == "viscosity") {
+        value1 = fluid1.viscosity;
+        value2 = fluid2.viscosity;
+    } else if (variable == "scalarviscosity") {
+        value1 = 0.0;
+        value2 = 0.0;
+    } else {
+        amrex::Abort("NavierStokes::VOF_AVERAGING() : invalid variable");
+        amrex::Error("NavierStokes::VOF_AVERAGING() : invalid variable");
+    }
+
+    double answer = 0.0;
+
+    // averagingtype = "harmonic";
+
+    if (averagingtype == "linear") {
+        answer = (1 - volfrac) * value2 + volfrac * value1;
+    } else if (averagingtype == "harmonic") {
+        answer = 1.0 / (volfrac / value1 + (1.0 - volfrac) / value2);
+
+    } else {
+        amrex::Abort("NavierStokes::VOF_AVERAGING() : invalid type");
+        amrex::Error("NavierStokes::VOF_AVERAGING() : invalid type");
+        return -1;
+    }
+
+    if (answer < 0.0) {
+        amrex::Abort("VOF_averaging < 0.0");
+        amrex::Error("VOF_averaging < 0.0");
+        return -1;
+    }
+
+    return answer;
+}
+
+
+void NavierStokes::Initialize_bcs() {
     //
     // Default BC values
     //
     int ntrac = do_trac2 ? 2 : 1;
-    for (OrientationIter face; face; ++face)
-    {
-      int ori = int(face());
-      AMREX_D_TERM(m_bc_values[ori][0] = 0.0;,
-           m_bc_values[ori][1] = 0.0;,
-           m_bc_values[ori][2] = 0.0;);
-      m_bc_values[ori][Density] = 1.0;
-      for ( int nc = 0; nc < ntrac; nc++ )
-    m_bc_values[ori][Tracer+nc] = 0.0;
-      if (do_temp)
-    m_bc_values[ori][Temp] = 1.0;
+    for (OrientationIter face; face; ++face) {
+        int ori = int(face());
+        AMREX_D_TERM(m_bc_values[ori][0] = 0.0;,
+                                               m_bc_values[ori][1] = 0.0;
+                     ,
+                     m_bc_values[ori][2] = 0.0;);
+        m_bc_values[ori][Density] = 1.0;
+        for (int nc = 0; nc < ntrac; nc++)
+            m_bc_values[ori][Tracer + nc] = 0.0;
+        if (do_temp)
+            m_bc_values[ori][Temp] = 1.0;
     }
 
     ParmParse pp("ns");
@@ -87,167 +390,145 @@ NavierStokes::Initialize_bcs ()
     //
     // Check for integer BC type specification in inputs file (older style)
     //
-    if ( pp.contains("lo_bc") )
-    {
-      Vector<int> lo_bc(AMREX_SPACEDIM), hi_bc(AMREX_SPACEDIM);
-      pp.getarr("lo_bc",lo_bc,0,AMREX_SPACEDIM);
-      pp.getarr("hi_bc",hi_bc,0,AMREX_SPACEDIM);
-      for (int i = 0; i < AMREX_SPACEDIM; i++)
-      {
-      phys_bc.setLo(i,lo_bc[i]);
-      phys_bc.setHi(i,hi_bc[i]);
-      }
+    if (pp.contains("lo_bc")) {
+        Vector<int> lo_bc(AMREX_SPACEDIM), hi_bc(AMREX_SPACEDIM);
+        pp.getarr("lo_bc", lo_bc, 0, AMREX_SPACEDIM);
+        pp.getarr("hi_bc", hi_bc, 0, AMREX_SPACEDIM);
+        for (int i = 0; i < AMREX_SPACEDIM; i++) {
+            phys_bc.setLo(i, lo_bc[i]);
+            phys_bc.setHi(i, hi_bc[i]);
+        }
     }
 
     //
     // Read string BC specifications and BC values
     //
     {
-      int bc_tmp[2*AMREX_SPACEDIM];
+        int bc_tmp[2 * AMREX_SPACEDIM];
 
-      auto f = [&bc_tmp] (std::string const& bcid, Orientation ori)
-      {
-      ParmParse pbc(bcid);
-      std::string bc_type_in = "null";
-      pbc.query("type", bc_type_in);
-      std::string bc_type = amrex::toLower(bc_type_in);
+        auto f = [&bc_tmp](std::string const& bcid, Orientation ori) {
+            ParmParse pbc(bcid);
+            std::string bc_type_in = "null";
+            pbc.query("type", bc_type_in);
+            std::string bc_type = amrex::toLower(bc_type_in);
 
-      if (bc_type == "no_slip_wall" or bc_type == "nsw"
-          or phys_bc.data()[ori] == PhysBCType::noslipwall)
-      {
-          amrex::Print() << bcid <<" set to no-slip wall.\n";
+            if (bc_type == "no_slip_wall" or bc_type == "nsw" or phys_bc.data()[ori] == PhysBCType::noslipwall) {
+                amrex::Print() << bcid << " set to no-slip wall.\n";
 
-          bc_tmp[ori] = PhysBCType::noslipwall;
+                bc_tmp[ori] = PhysBCType::noslipwall;
 
-          // Note that m_bc_velocity defaults to 0 above so we are ok if
-          //      queryarr finds nothing
-          std::vector<Real> v;
-          if (pbc.queryarr("velocity", v, 0, AMREX_SPACEDIM)) {
-        // Here we make sure that we only use the tangential components
-        //      of a specified velocity field -- the wall is not allowed
-        //      to move in the normal direction
-                v[ori.coordDir()] = 0.0;
-                for (int i=0; i<AMREX_SPACEDIM; i++){
-          m_bc_values[ori][Xvel+i] = v[i];
+                // Note that m_bc_velocity defaults to 0 above so we are ok if
+                //      queryarr finds nothing
+                std::vector<Real> v;
+                if (pbc.queryarr("velocity", v, 0, AMREX_SPACEDIM)) {
+                    // Here we make sure that we only use the tangential components
+                    //      of a specified velocity field -- the wall is not allowed
+                    //      to move in the normal direction
+                    v[ori.coordDir()] = 0.0;
+                    for (int i = 0; i < AMREX_SPACEDIM; i++) {
+                        m_bc_values[ori][Xvel + i] = v[i];
+                    }
                 }
-          }
-      }
-      else if (bc_type == "slip_wall" or bc_type == "sw")
-      {
-          amrex::Print() << bcid <<" set to slip wall.\n";
+            } else if (bc_type == "slip_wall" or bc_type == "sw") {
+                amrex::Print() << bcid << " set to slip wall.\n";
 
-          bc_tmp[ori] = PhysBCType::slipwall;
+                bc_tmp[ori] = PhysBCType::slipwall;
 
-          // These values are set by default above -
-          //      note that we only actually use the zero value for the normal direction;
-          //      the tangential components are set to be first order extrap
-          // m_bc_velocity[ori] = {0.0, 0.0, 0.0};
-      }
-      else if (bc_type == "mass_inflow" or bc_type == "mi"
-           or phys_bc.data()[ori] == PhysBCType::inflow)
-      {
-          amrex::Print() << bcid << " set to mass inflow.\n";
+                // These values are set by default above -
+                //      note that we only actually use the zero value for the normal direction;
+                //      the tangential components are set to be first order extrap
+                // m_bc_velocity[ori] = {0.0, 0.0, 0.0};
+            } else if (bc_type == "mass_inflow" or bc_type == "mi" or phys_bc.data()[ori] == PhysBCType::inflow) {
+                amrex::Print() << bcid << " set to mass inflow.\n";
 
-          bc_tmp[ori] = PhysBCType::inflow;
+                bc_tmp[ori] = PhysBCType::inflow;
 
-          std::vector<Real> v;
-          if (pbc.queryarr("velocity", v, 0, AMREX_SPACEDIM)) {
-        for (int i=0; i<AMREX_SPACEDIM; i++){
-          m_bc_values[ori][Xvel+i] = v[i];
-        }
-          }
+                std::vector<Real> v;
+                if (pbc.queryarr("velocity", v, 0, AMREX_SPACEDIM)) {
+                    for (int i = 0; i < AMREX_SPACEDIM; i++) {
+                        m_bc_values[ori][Xvel + i] = v[i];
+                    }
+                }
 
-          pbc.query("density", m_bc_values[ori][Density]);
-          pbc.query("tracer", m_bc_values[ori][Tracer]);
-          if (do_trac2) {
-        if ( pbc.countval("tracer") > 1 )
-          amrex::Abort("NavierStokes::Initialize_specific: Please set tracer 2 inflow bc value with it's own entry in inputs file, e.g. xlo.tracer2 = bc_value");
-        pbc.query("tracer2", m_bc_values[ori][Tracer2]);
-          }
-          if (do_temp)
-        pbc.query("temp", m_bc_values[ori][Temp]);
-      }
-      else if (bc_type == "pressure_inflow" or bc_type == "pi")
-      {
-          amrex::Abort("NavierStokes::Initialize_specific: Pressure inflow boundary condition not yet implemented. If needed for your simulation, please contact us.");
+                pbc.query("density", m_bc_values[ori][Density]);
+                pbc.query("tracer", m_bc_values[ori][Tracer]);
+                if (do_trac2) {
+                    if (pbc.countval("tracer") > 1)
+                        amrex::Abort("NavierStokes::Initialize_specific: Please set tracer 2 inflow bc value with it's own entry in inputs file, e.g. xlo.tracer2 = bc_value");
+                    pbc.query("tracer2", m_bc_values[ori][Tracer2]);
+                }
+                if (do_temp)
+                    pbc.query("temp", m_bc_values[ori][Temp]);
+            } else if (bc_type == "pressure_inflow" or bc_type == "pi") {
+                amrex::Abort("NavierStokes::Initialize_specific: Pressure inflow boundary condition not yet implemented. If needed for your simulation, please contact us.");
 
-          // amrex::Print() << bcid << " set to pressure inflow.\n";
+                // amrex::Print() << bcid << " set to pressure inflow.\n";
 
-          // bc_tmp[ori] = PhysBCType::pressure_inflow;
+                // bc_tmp[ori] = PhysBCType::pressure_inflow;
 
-          // pbc.get("pressure", m_bc_pressure[ori]);
-      }
-      else if (bc_type == "pressure_outflow" or bc_type == "po"
-           or phys_bc.data()[ori] == PhysBCType::outflow)
-          {
-          amrex::Print() << bcid << " set to pressure outflow.\n";
+                // pbc.get("pressure", m_bc_pressure[ori]);
+            } else if (bc_type == "pressure_outflow" or bc_type == "po" or phys_bc.data()[ori] == PhysBCType::outflow) {
+                amrex::Print() << bcid << " set to pressure outflow.\n";
 
-          bc_tmp[ori] = PhysBCType::outflow;
+                bc_tmp[ori] = PhysBCType::outflow;
 
-          //pbc.query("pressure", m_bc_pressure[ori]);
-          Real tmp = 0.;
-          pbc.query("pressure", tmp);
+                // pbc.query("pressure", m_bc_pressure[ori]);
+                Real tmp = 0.;
+                pbc.query("pressure", tmp);
 
-          if ( tmp != 0. )
-        amrex::Abort("NavierStokes::Initialize_specific: Pressure outflow boundary condition != 0 not yet implemented. If needed for your simulation, please contact us.");
-      }
-      else if (bc_type == "symmetry" or bc_type == "sym")
-      {
-          amrex::Print() << bcid <<" set to symmetry.\n";
+                if (tmp != 0.)
+                    amrex::Abort("NavierStokes::Initialize_specific: Pressure outflow boundary condition != 0 not yet implemented. If needed for your simulation, please contact us.");
+            } else if (bc_type == "symmetry" or bc_type == "sym") {
+                amrex::Print() << bcid << " set to symmetry.\n";
 
-          bc_tmp[ori] = PhysBCType::symmetry;
-      }
-      else
-      {
-          bc_tmp[ori] = BCType::bogus;
-      }
-
-      if ( DefaultGeometry().isPeriodic(ori.coordDir()) ) {
-            if (bc_tmp[ori] == BCType::bogus || phys_bc.data()[ori] == PhysBCType::interior) {
-          bc_tmp[ori] = PhysBCType::interior;
+                bc_tmp[ori] = PhysBCType::symmetry;
             } else {
-          std::cerr <<  " Wrong BC type for periodic boundary at "
-                    << bcid << ". Please correct inputs file."<<std::endl;
-          amrex::Abort();
+                bc_tmp[ori] = BCType::bogus;
             }
-      }
 
-      if ( bc_tmp[ori] == BCType::bogus && phys_bc.data()[ori] == BCType::bogus ) {
-        std::cerr <<  " No valid BC type specified for "
-                  << bcid  << ". Please correct inputs file."<<std::endl;
-        amrex::Abort();
-      }
+            if (DefaultGeometry().isPeriodic(ori.coordDir())) {
+                if (bc_tmp[ori] == BCType::bogus || phys_bc.data()[ori] == PhysBCType::interior) {
+                    bc_tmp[ori] = PhysBCType::interior;
+                } else {
+                    std::cerr << " Wrong BC type for periodic boundary at "
+                              << bcid << ". Please correct inputs file." << std::endl;
+                    amrex::Abort();
+                }
+            }
 
-      if ( bc_tmp[ori] != BCType::bogus && phys_bc.data()[ori] != BCType::bogus
-           && bc_tmp[ori] != phys_bc.data()[ori] ) {
-        std::cerr<<" Multiple conflicting BCs specified for "
-                 << bcid << ": "<<bc_tmp[ori]<<", "<<phys_bc.data()[ori]
-                 <<". Please correct inputs file."<<std::endl;
-        amrex::Abort();
-      }
-      };
+            if (bc_tmp[ori] == BCType::bogus && phys_bc.data()[ori] == BCType::bogus) {
+                std::cerr << " No valid BC type specified for "
+                          << bcid << ". Please correct inputs file." << std::endl;
+                amrex::Abort();
+            }
 
-      f("xlo", Orientation(Direction::x,Orientation::low));
-      f("xhi", Orientation(Direction::x,Orientation::high));
-      f("ylo", Orientation(Direction::y,Orientation::low));
-      f("yhi", Orientation(Direction::y,Orientation::high));
+            if (bc_tmp[ori] != BCType::bogus && phys_bc.data()[ori] != BCType::bogus && bc_tmp[ori] != phys_bc.data()[ori]) {
+                std::cerr << " Multiple conflicting BCs specified for "
+                          << bcid << ": " << bc_tmp[ori] << ", " << phys_bc.data()[ori]
+                          << ". Please correct inputs file." << std::endl;
+                amrex::Abort();
+            }
+        };
+
+        f("xlo", Orientation(Direction::x, Orientation::low));
+        f("xhi", Orientation(Direction::x, Orientation::high));
+        f("ylo", Orientation(Direction::y, Orientation::low));
+        f("yhi", Orientation(Direction::y, Orientation::high));
 #if (AMREX_SPACEDIM == 3)
-      f("zlo", Orientation(Direction::z,Orientation::low));
-      f("zhi", Orientation(Direction::z,Orientation::high));
+        f("zlo", Orientation(Direction::z, Orientation::low));
+        f("zhi", Orientation(Direction::z, Orientation::high));
 #endif
 
-      if ( phys_bc.lo(0) == BCType::bogus )
-      {
-    //
-    // Then valid BC types must be in bc_tmp.
-    // Load them into phys_bc.
-    //
-    for (int dir = 0; dir < AMREX_SPACEDIM; dir++)
-    {
-      phys_bc.setLo(dir,bc_tmp[dir]);
-      phys_bc.setHi(dir,bc_tmp[dir+AMREX_SPACEDIM]);
-    }
-      } // else, phys_bc already has valid BC types
+        if (phys_bc.lo(0) == BCType::bogus) {
+            //
+            // Then valid BC types must be in bc_tmp.
+            // Load them into phys_bc.
+            //
+            for (int dir = 0; dir < AMREX_SPACEDIM; dir++) {
+                phys_bc.setLo(dir, bc_tmp[dir]);
+                phys_bc.setHi(dir, bc_tmp[dir + AMREX_SPACEDIM]);
+            }
+        }  // else, phys_bc already has valid BC types
     }
 
     //
@@ -256,16 +537,16 @@ NavierStokes::Initialize_bcs ()
     read_geometry();
 }
 
-void
-NavierStokes::Initialize_diffusivities ()
-{
+void NavierStokes::Initialize_diffusivities() {
     //
     // Read viscous/diffusive coeffs.
     //
     ParmParse pp("ns");
 
-    const int n_vel_visc_coef   = pp.countval("vel_visc_coef");
-    const int n_temp_cond_coef  = pp.countval("temp_cond_coef");
+    const int n_vel_visc_coef = pp.countval("vel_visc_coef");
+    // N.ZIDONIS: removing bug where having ns.do_temp = 0 and some ns.temp_cond_coef = 1 gave error about scalar viscosity
+    // even when temp_cond_coef is not used (error - "One scal_diff_coef required for each tracer")
+    const int n_temp_cond_coef = do_temp ? pp.countval("temp_cond_coef") : 0;
     const int n_scal_diff_coefs = pp.countval("scal_diff_coefs");
 
     if (n_vel_visc_coef != 1)
@@ -274,16 +555,16 @@ NavierStokes::Initialize_diffusivities ()
     if (do_temp && n_temp_cond_coef != 1)
         amrex::Abort("NavierStokesBase::Initialize(): Only one temp_cond_coef allowed");
 
-    if (n_scal_diff_coefs+n_temp_cond_coef != NUM_SCALARS-1)
+    if (n_scal_diff_coefs + n_temp_cond_coef != NUM_SCALARS - 1)
         amrex::Abort("NavierStokesBase::Initialize(): One scal_diff_coef required for each tracer");
 
 
     visc_coef.resize(NUM_STATE);
     is_diffusive.resize(NUM_STATE);
 
-    pp.get("vel_visc_coef",visc_coef[0]);
+    pp.get("vel_visc_coef", visc_coef[0]);
     for (int i = 1; i < AMREX_SPACEDIM; i++)
-      visc_coef[i] = visc_coef[0];
+        visc_coef[i] = visc_coef[0];
 
     //
     // Here we set the coefficient for density, which does not diffuse.
@@ -293,47 +574,39 @@ NavierStokes::Initialize_diffusivities ()
     // Set the coefficients for the scalars, temperature.
     //
     Vector<Real> scal_diff_coefs(n_scal_diff_coefs);
-    pp.getarr("scal_diff_coefs",scal_diff_coefs,0,n_scal_diff_coefs);
+    pp.getarr("scal_diff_coefs", scal_diff_coefs, 0, n_scal_diff_coefs);
 
     int scalId = Density;
 
-    for (int i = 0; i < n_scal_diff_coefs; i++)
-    {
+    for (int i = 0; i < n_scal_diff_coefs; i++) {
         visc_coef[++scalId] = scal_diff_coefs[i];
     }
     //
     // Set the coefficient for temperature.
     //
-    if (do_temp)
-    {
-        pp.get("temp_cond_coef",visc_coef[++scalId]);
+    if (do_temp) {
+        pp.get("temp_cond_coef", visc_coef[++scalId]);
     }
 }
 
-void
-NavierStokes::Finalize ()
-{
+void NavierStokes::Finalize() {
     initialized = false;
 }
 
-NavierStokes::NavierStokes () = default;
+NavierStokes::NavierStokes() = default;
 
-NavierStokes::NavierStokes (Amr&            papa,
-                            int             lev,
-                            const Geometry& level_geom,
-                            const BoxArray& bl,
-                            const DistributionMapping& dm,
-                            Real            time)
-    :
-    NavierStokesBase(papa,lev,level_geom,bl,dm,time)
-{ }
+NavierStokes::NavierStokes(Amr& papa,
+                           int lev,
+                           const Geometry& level_geom,
+                           const BoxArray& bl,
+                           const DistributionMapping& dm,
+                           Real time)
+    : NavierStokesBase(papa, lev, level_geom, bl, dm, time) {}
 
 //
 // This function initializes the State and Pressure with data.
 //
-void
-NavierStokes::initData ()
-{
+void NavierStokes::initData() {
     //
     // Initialize the state and the pressure.
     //
@@ -347,77 +620,75 @@ NavierStokes::initData ()
     //
     // Initialize averaging, if using
     //
-    if (avg_interval > 0){
-      MultiFab&   Save_new    = get_new_data(Average_Type);
-      Save_new.setVal(0.);
+    if (avg_interval > 0) {
+        MultiFab& Save_new = get_new_data(Average_Type);
+        Save_new.setVal(0.);
     }
 
 
 #ifdef BL_USE_VELOCITY
     {
-      //
-      // We want to add the velocity from the supplied plotfile
-      // to what we already put into the velocity field via FORT_INITDATA.
-      //
-      // This code has a few drawbacks.  It assumes that the physical
-      // domain size of the current problem is the same as that of the
-      // one that generated the pltfile.  It also assumes that the pltfile
-      // has at least as many levels (with the same refinement ratios) as does
-      // the current problem.  If either of these are false this code is
-      // likely to core dump.
-      //
+        //
+        // We want to add the velocity from the supplied plotfile
+        // to what we already put into the velocity field via FORT_INITDATA.
+        //
+        // This code has a few drawbacks.  It assumes that the physical
+        // domain size of the current problem is the same as that of the
+        // one that generated the pltfile.  It also assumes that the pltfile
+        // has at least as many levels (with the same refinement ratios) as does
+        // the current problem.  If either of these are false this code is
+        // likely to core dump.
+        //
 
-      ParmParse pp("ns");
+        ParmParse pp("ns");
 
-      std::string velocity_plotfile;
-      pp.query("velocity_plotfile", velocity_plotfile);
+        std::string velocity_plotfile;
+        pp.query("velocity_plotfile", velocity_plotfile);
 
-      std::string velocity_plotfile_xvel_name = "x_velocity";
-      pp.query("velocity_plotfile_xvel_name", velocity_plotfile_xvel_name);
+        std::string velocity_plotfile_xvel_name = "x_velocity";
+        pp.query("velocity_plotfile_xvel_name", velocity_plotfile_xvel_name);
 
-      Real velocity_plotfile_scale(1.0);
-      pp.query("velocity_plotfile_scale",velocity_plotfile_scale);
+        Real velocity_plotfile_scale(1.0);
+        pp.query("velocity_plotfile_scale", velocity_plotfile_scale);
 
-      if (!velocity_plotfile.empty())
-      {
-        Print() << "initData: reading data from: " << velocity_plotfile << " ("
-                << velocity_plotfile_xvel_name << ")" << '\n';
+        if (!velocity_plotfile.empty()) {
+            Print() << "initData: reading data from: " << velocity_plotfile << " ("
+                    << velocity_plotfile_xvel_name << ")" << '\n';
 
-        DataServices::SetBatchMode();
-        Amrvis::FileType fileType(Amrvis::NEWPLT);
-        DataServices dataServices(velocity_plotfile, fileType);
+            DataServices::SetBatchMode();
+            Amrvis::FileType fileType(Amrvis::NEWPLT);
+            DataServices dataServices(velocity_plotfile, fileType);
 
-        if (!dataServices.AmrDataOk())
-            //
-            // This calls ParallelDescriptor::EndParallel() and exit()
-            //
-            DataServices::Dispatch(DataServices::ExitRequest, NULL);
+            if (!dataServices.AmrDataOk())
+                //
+                // This calls ParallelDescriptor::EndParallel() and exit()
+                //
+                DataServices::Dispatch(DataServices::ExitRequest, NULL);
 
-        AmrData&           amrData   = dataServices.AmrDataRef();
-        Vector<std::string> plotnames = amrData.PlotVarNames();
+            AmrData& amrData = dataServices.AmrDataRef();
+            Vector<std::string> plotnames = amrData.PlotVarNames();
 
-        int idX = -1;
-        for (int i = 0; i < plotnames.size(); ++i)
-            if (plotnames[i] == velocity_plotfile_xvel_name) idX = i;
+            int idX = -1;
+            for (int i = 0; i < plotnames.size(); ++i)
+                if (plotnames[i] == velocity_plotfile_xvel_name) idX = i;
 
-        if (idX == -1)
-           Abort("Could not find velocity fields in supplied velocity_plotfile");
-          else
-           Print() << "Found " << velocity_plotfile_xvel_name << ", idX = " << idX << '\n';
+            if (idX == -1)
+                Abort("Could not find velocity fields in supplied velocity_plotfile");
+            else
+                Print() << "Found " << velocity_plotfile_xvel_name << ", idX = " << idX << '\n';
 
-    MultiFab& S_new = get_new_data(State_Type);
-        MultiFab  tmp(S_new.boxArray(), S_new.DistributionMap(), 1, 0);
-        for (int i = 0; i < AMREX_SPACEDIM; i++)
-        {
-        amrData.FillVar(tmp, level, plotnames[idX+i], 0);
+            MultiFab& S_new = get_new_data(State_Type);
+            MultiFab tmp(S_new.boxArray(), S_new.DistributionMap(), 1, 0);
+            for (int i = 0; i < AMREX_SPACEDIM; i++) {
+                amrData.FillVar(tmp, level, plotnames[idX + i], 0);
 
-        MultiFab::Saxpy(S_new, velocity_plotfile_scale, tmp, 0, Xvel+i, 1, 0);
+                MultiFab::Saxpy(S_new, velocity_plotfile_scale, tmp, 0, Xvel + i, 1, 0);
 
-        amrData.FlushGrids(idX+i);
+                amrData.FlushGrids(idX + i);
+            }
+
+            Print() << "initData: finished init from velocity_plotfile" << '\n';
         }
-
-    Print() << "initData: finished init from velocity_plotfile" << '\n';
-      }
     }
 #endif /*BL_USE_VELOCITY*/
 
@@ -435,7 +706,7 @@ NavierStokes::initData ()
     // sometimes divide by rho.
     //
     {
-        MultiFab&   S_new    = get_new_data(State_Type);
+        MultiFab& S_new = get_new_data(State_Type);
         EB_set_covered(S_new, COVERED_VAL);
 
         //
@@ -459,19 +730,18 @@ NavierStokes::initData ()
     //
     // Initialize divU and dSdt.
     //
-    if (have_divu)
-    {
-        const Real dt       = 1.0;
-        const Real dtin     = -1.0; // Dummy value denotes initialization.
+    if (have_divu) {
+        const Real dt = 1.0;
+        const Real dtin = -1.0;  // Dummy value denotes initialization.
         const Real curTime = state[Divu_Type].curTime();
-        MultiFab&  Divu_new = get_new_data(Divu_Type);
+        MultiFab& Divu_new = get_new_data(Divu_Type);
 
-        state[State_Type].setTimeLevel(curTime,dt,dt);
+        state[State_Type].setTimeLevel(curTime, dt, dt);
 
-        //Make sure something reasonable is in diffn_ec
-        calcDiffusivity(curTime);
+        // Make sure something reasonable is in diffn_ec
+        calcDiffusivity2(curTime);
 
-        calc_divu(curTime,dtin,Divu_new);
+        calc_divu(curTime, dtin, Divu_new);
 
         if (have_dsdt)
             get_new_data(Dsdt_Type).setVal(0);
@@ -479,7 +749,7 @@ NavierStokes::initData ()
 
 #ifdef AMREX_PARTICLES
     if (do_nspc) {
-        initParticleData ();
+        initParticleData();
     }
 #endif
 }
@@ -487,14 +757,12 @@ NavierStokes::initData ()
 //
 // Build/fill any additional data structures after restart.
 //
-void
-NavierStokes::post_restart ()
-{
+void NavierStokes::post_restart() {
     NavierStokesBase::post_restart();
 
-    //Get probtype; NS_bcfill.H may expect it.
+    // Get probtype; NS_bcfill.H may expect it.
     ParmParse pp("prob");
-    pp.query("probtype",probtype);
+    pp.query("probtype", probtype);
 }
 
 //
@@ -539,23 +807,62 @@ NavierStokes::post_restart ()
 // Compute a timestep at a level. Return largest safe timestep.
 //
 
-Real
-NavierStokes::advance (Real time,
-                       Real dt,
-                       int  iteration,
-                       int  ncycle)
-{
+
+
+Real NavierStokes::advance(Real time,
+                           Real dt,
+                           int iteration,
+                           int ncycle) {
     BL_PROFILE("NavierStokes::advance()");
 
-    if (verbose)
-    {
+
+    if (1 == 1) {  // NOJUS TIME BOUNDARY
+        static int input = 0;
+        static Real time_multiplier = 0.0;
+        static Real velocity_multiplier = 0.0;
+        // if (input == 1) {
+        //     if (time_multiplier == 0.0) {
+        //         amrex::Abort("time_multiplier == 0");
+        //     }
+        //     if (velocity_multiplier == 0.0) {
+        //         amrex::Abort("velocity_multiplier == 0");
+        //     }
+        //     input++;
+        // }
+        if (input == 0) {
+            ParmParse pp("nojus");
+            pp.get("velocity_multiplier", velocity_multiplier);
+            pp.get("time_multiplier", time_multiplier);
+            input++;
+        }
+
+        Real t_conv = 1.41;
+        Real u_0 = std::sqrt(0.71 * Ra);
+        // Real u_bc0 = u_0 * velocity_multiplier;
+
+        Real bc_decay_time = t_conv * time_multiplier;
+        // Real u_bc = (time < 0.01) ? 1e-2 : 0.0;
+
+        int ori = int(Orientation(Direction::y, Orientation::high));
+        m_bc_values[ori][Xvel] = time < bc_decay_time ? u_0 * velocity_multiplier : 0.0;
+
+
+        // int ori2 = int(Orientation(Direction::y, Orientation::high));
+
+        // m_bc_values[ori2][Xvel] = -u_sin;
+    }
+
+
+    if (verbose) {
         Print() << "Advancing grids at level " << level
-                << " : starting time = "       << time
-                << " with dt = "               << dt
+                << " : starting time = " << time
+                << " with dt = " << dt
                 << std::endl;
     }
 
-    advance_setup(time,dt,iteration,ncycle);
+    advance_setup(time, dt, iteration, ncycle);
+
+
 
     //
     // Calculate the time N viscosity and diffusivity
@@ -564,16 +871,17 @@ NavierStokes::advance (Real time,
     //         have something reasonable.
     //
     const Real prev_time = state[State_Type].prevTime();
-    const int num_diff = NUM_STATE-AMREX_SPACEDIM-1;
+    const int num_diff = NUM_STATE - AMREX_SPACEDIM - 1;
 
-    calcViscosity(prev_time,dt,iteration,ncycle);
+    calcViscosity(prev_time, dt, iteration, ncycle);
     calcDiffusivity(prev_time);
     MultiFab::Copy(*viscnp1_cc, *viscn_cc, 0, 0, 1, viscn_cc->nGrow());
     MultiFab::Copy(*diffnp1_cc, *diffn_cc, 0, 0, num_diff, diffn_cc->nGrow());
 
+
+
     // Add this AFTER advance_setup()
-    if (verbose)
-    {
+    if (verbose) {
         Print() << "NavierStokes::advance(): before velocity update:"
                 << std::endl;
         printMaxValues(false);
@@ -582,96 +890,136 @@ NavierStokes::advance (Real time,
     // Compute traced states for normal comp of velocity at half time level.
     // Returns best estimate for new timestep.
     //
+
+    // DISK
     Real dt_test = predict_velocity(dt);
+
     //
     // Do MAC projection and update edge velocities.
     //
-    if (do_mac_proj)
-    {
+    if (do_mac_proj) {
         // To enforce div constraint on coarse-fine boundary, need 1 ghost cell
         int ng_rhs = 1;
 
-        MultiFab mac_rhs(grids,dmap,1,ng_rhs,MFInfo(),Factory());
-        create_mac_rhs(mac_rhs,ng_rhs,time,dt);
+        MultiFab mac_rhs(grids, dmap, 1, ng_rhs, MFInfo(), Factory());
+        create_mac_rhs(mac_rhs, ng_rhs, time, dt);
         MultiFab& S_old = get_old_data(State_Type);
-        mac_project(time,dt,S_old,&mac_rhs,umac_n_grow,true);
+        mac_project(time, dt, S_old, &mac_rhs, umac_n_grow, true);
+
+
 
     } else {
         // Use interpolation from coarse to fill grow cells.
         create_umac_grown(umac_n_grow, nullptr);
     }
+
+
+    if (imposed) {
+        MultiFab& S_old = get_old_data(State_Type);
+        SetConstantVelocity(S_old, geom);
+        MultiFab& S_new = get_new_data(State_Type);
+        SetConstantVelocity(S_new, geom);
+    }
+    static int counter = 0;
+    // if (time > 0.0 and time < 5.0) {
+    //     // amrex::Abort("We cannot do constantinterface");
+    //     // fluid2.viscosity = 0.05;
+    //     ReinitializeTracer(get_new_data(State_Type), geom, fluid1.density, fluid2.density, counter);
+    //     ReinitializeTracer(get_old_data(State_Type), geom, fluid1.density, fluid2.density, counter);
+    //     counter++;
+    // }
+    // ResetInterfaceColumnwise(get_new_data(State_Type), geom);
+    // ResetInterfaceColumnwise(get_old_data(State_Type), geom);
+
+
+
     //
     // Advect velocities.
     //
     if (do_mom_diff == 0)
         velocity_advection(dt);
+
+
+
     //
     // Advect scalars.
     //
+
     const int first_scalar = Density;
-    const int last_scalar  = first_scalar + NUM_SCALARS - 1;
-    scalar_advection(dt,first_scalar,last_scalar);
+    int last_scalar = first_scalar + NUM_SCALARS - 1;
+
+    // if (imposed) last_scalar--;
+    // #ifdef AMREX_USE_EB
+    //     last_scalar = first_scalar + NUM_SCALARS - 2;
+    // #endif
+    scalar_advection(dt, first_scalar, last_scalar);
+
     //
     // Update Rho.
     //
-    scalar_update(dt,first_scalar,first_scalar);
+    Print() << "Update rho" << std::endl;
+    scalar_update(dt, first_scalar, first_scalar);
     make_rho_curr_time();
+
+
     //
     // Advect momenta after rho^(n+1) has been created.
     //
-    if (do_mom_diff == 1)
+
+    if (do_mom_diff == 1 and !imposed)
         velocity_advection(dt);
-    //
+
     // Add the advective and other terms to get scalars at t^{n+1}.
     //
-    scalar_update(dt,first_scalar+1,last_scalar);
+    // Print() << "Starting here, NUM_SCALARS = " << NUM_SCALARS << std::endl;
+    scalar_update(dt, first_scalar + 1, last_scalar);
+    // Print() << "Ending here" << std::endl;
+
     //
     // S appears in rhs of the velocity update, so we better do it now.
     //
-    if (have_divu)
-    {
-        calc_divu(time+dt,dt,get_new_data(Divu_Type));
-        if (have_dsdt)
-        {
-            calc_dsdt(time,dt,get_new_data(Dsdt_Type));
+    if (have_divu) {
+        calc_divu(time + dt, dt, get_new_data(Divu_Type));
+        if (have_dsdt) {
+            calc_dsdt(time, dt, get_new_data(Dsdt_Type));
             if (initial_step)
                 MultiFab::Copy(get_old_data(Dsdt_Type),
-                               get_new_data(Dsdt_Type),0,0,1,0);
+                               get_new_data(Dsdt_Type), 0, 0, 1, 0);
         }
     }
+
     //
     // Add the advective and other terms to get velocity at t^{n+1}.
     //
     velocity_update(dt);
 
+
+
     //
     // Increment rho average.
     //
-    if (!initial_step)
-    {
+    if (!initial_step) {
         if (level > 0)
-            incrRhoAvg((iteration==ncycle ? 0.5 : 1.0) / Real(ncycle));
+            incrRhoAvg((iteration == ncycle ? 0.5 : 1.0) / Real(ncycle));
 
-        if (verbose)
-        {
+        if (verbose) {
             Print() << "NavierStokes::advance(): before nodal projection " << std::endl;
             printMaxVel();
-        // New P, Gp get updated in the projector (below). Check old here.
-        printMaxGp(false);
+            // New P, Gp get updated in the projector (below). Check old here.
+            printMaxGp(false);
         }
 
         //
         // Do a level project to update the pressure and velocity fields.
         //
         if (projector)
-            level_projector(dt,time,iteration);
+            level_projector(dt, time, iteration);
         if (level > 0 && iteration == 1)
-           p_avg.setVal(0);
+            p_avg.setVal(0);
     }
 
 #ifdef AMREX_PARTICLES
-    if (theNSPC() != 0 and NavierStokes::initial_step != true)
-    {
+    if (theNSPC() != 0 and NavierStokes::initial_step != true) {
         theNSPC()->AdvectWithUmac(u_mac, level, dt);
     }
 #endif
@@ -679,13 +1027,14 @@ NavierStokes::advance (Real time,
     // Clean up after the predicted value at t^n+1.
     // Estimate new timestep from umac cfl.
     //
-    advance_cleanup(iteration,ncycle);
+    advance_cleanup(iteration, ncycle);
 
-    if (verbose)
-    {
+    if (verbose) {
         Print() << "NavierStokes::advance(): exiting." << std::endl;
         printMaxValues();
     }
+
+
 
     return dt_test;  // Return estimate of best new timestep.
 }
@@ -694,116 +1043,111 @@ NavierStokes::advance (Real time,
 // This routine advects the scalars
 //
 
-void
-NavierStokes::scalar_advection (Real dt,
-                                int  fscalar,
-                                int  lscalar)
-{
+void NavierStokes::scalar_advection(Real dt,
+                                    int fscalar,
+                                    int lscalar) {
     BL_PROFILE("NavierStokes::scalar_advection()");
 
     if (verbose) Print() << "... advect scalars\n";
     //
     // Get simulation parameters.
     //
-    const int   num_scalars    = lscalar - fscalar + 1;
-    const Real  prev_time      = state[State_Type].prevTime();
+    const int num_scalars = lscalar - fscalar + 1;
+    const Real prev_time = state[State_Type].prevTime();
 
     // divu
-    std::unique_ptr<MultiFab> divu_fp(getDivCond(nghost_force(),prev_time));
+    std::unique_ptr<MultiFab> divu_fp(getDivCond(nghost_force(), prev_time));
 
     //
     // Start FillPatchIterator block
     //
-    MultiFab forcing_term( grids, dmap, num_scalars, nghost_force(),MFInfo(),Factory());
+    MultiFab forcing_term(grids, dmap, num_scalars, nghost_force(), MFInfo(), Factory());
 
-    FillPatchIterator S_fpi(*this,forcing_term,nghost_state(),prev_time,State_Type,fscalar,num_scalars);
-    MultiFab& Smf=S_fpi.get_mf();
+    FillPatchIterator S_fpi(*this, forcing_term, nghost_state(), prev_time, State_Type, fscalar, num_scalars);
+    MultiFab& Smf = S_fpi.get_mf();
 
     // Floor small values of states to be extrapolated
     floor(Smf);
 
-    if ( advection_scheme == "Godunov_PLM" || advection_scheme == "Godunov_PPM" || advection_scheme == "BDS")
-    {
-        MultiFab visc_terms(grids,dmap,num_scalars,nghost_force(),MFInfo(),Factory());
-        FillPatchIterator U_fpi(*this,visc_terms,nghost_state(),prev_time,State_Type,Xvel,AMREX_SPACEDIM);
-        const MultiFab& Umf=U_fpi.get_mf();
+    if (advection_scheme == "Godunov_PLM" || advection_scheme == "Godunov_PPM" || advection_scheme == "BDS") {
+        MultiFab visc_terms(grids, dmap, num_scalars, nghost_force(), MFInfo(), Factory());
+        FillPatchIterator U_fpi(*this, visc_terms, nghost_state(), prev_time, State_Type, Xvel, AMREX_SPACEDIM);
+        const MultiFab& Umf = U_fpi.get_mf();
 
         {
-            std::unique_ptr<MultiFab> dsdt(getDsdt(nghost_force(),prev_time));
-            MultiFab::Saxpy(*divu_fp, 0.5*dt, *dsdt, 0, 0, 1, nghost_force());
+            std::unique_ptr<MultiFab> dsdt(getDsdt(nghost_force(), prev_time));
+            MultiFab::Saxpy(*divu_fp, 0.5 * dt, *dsdt, 0, 0, 1, nghost_force());
         }
 
         // Compute viscous term
         if (be_cn_theta != 1.0)
-            getViscTerms(visc_terms,fscalar,num_scalars,prev_time);
+            getViscTerms(visc_terms, fscalar, num_scalars, prev_time);
         else
-            visc_terms.setVal(0.0,1);
+            visc_terms.setVal(0.0, 1);
 
 #ifdef _OPENMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
-        for (MFIter S_mfi(Smf,TilingIfNotGPU()); S_mfi.isValid(); ++S_mfi)
-        {
+        for (MFIter S_mfi(Smf, TilingIfNotGPU()); S_mfi.isValid(); ++S_mfi) {
 
             // Box for forcing terms
             auto const force_bx = S_mfi.growntilebox(nghost_force());
 
-            if (getForceVerbose)
-            {
-                Print() << "---" << '\n' << "C - scalar advection:" << '\n'
+            if (getForceVerbose) {
+                Print() << "---" << '\n'
+                        << "C - scalar advection:" << '\n'
                         << " Calling getForce..." << '\n';
             }
 
-            getForce(forcing_term[S_mfi],force_bx,fscalar,num_scalars,
-                     prev_time,Umf[S_mfi],Smf[S_mfi],0,S_mfi);
+            getForce(forcing_term[S_mfi], force_bx, fscalar, num_scalars,
+                     prev_time, Umf[S_mfi], Smf[S_mfi], 0, S_mfi);
 
-            for (int n=0; n<num_scalars; ++n)
-            {
-                auto const& tf    = forcing_term.array(S_mfi,n);
-                auto const& visc  = visc_terms.const_array(S_mfi,n);
-                auto const& rho = Smf.const_array(S_mfi); //Previous time, nghost_state() grow cells filled. It's always true that nghost_state > nghost_force.
+            for (int n = 0; n < num_scalars; ++n) {
+                auto const& tf = forcing_term.array(S_mfi, n);
+                auto const& visc = visc_terms.const_array(S_mfi, n);
+                auto const& rho = Smf.const_array(S_mfi);  // Previous time, nghost_state() grow cells filled. It's always true that nghost_state > nghost_force.
 
-        if ( do_temp && n+fscalar==Temp )
-        {
-          //
-          // Solving
-          //   dT/dt + U dot del T = ( del dot lambda grad T + H_T ) / (rho c_p)
-          // with tforces = H_T/c_p (since it's always density-weighted), and
-          // visc = del dot mu grad T, where mu = lambda/c_p
-          //
-          amrex::ParallelFor(force_bx, [tf, visc, rho]
-                  AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-                  { tf(i,j,k) = ( tf(i,j,k) + visc(i,j,k) ) / rho(i,j,k); });
-        }
-        else
-        {
-          if (advectionType[fscalar+n] == Conservative)
-          {
-            //
-            // For tracers, Solving
-            //   dS/dt + del dot (U S) = del dot beta grad (S/rho) + rho H_q
-            // where S = rho q, q is a concentration
-            // tforces = rho H_q (since it's always density-weighted)
-            // visc = del dot beta grad (S/rho)
-            //
-                    amrex::ParallelFor(force_bx, [tf, visc]
-                    AMREX_GPU_DEVICE (int i, int j, int k ) noexcept
-                    { tf(i,j,k) += visc(i,j,k); });
-          }
-          else
-          {
-            //
-            // Solving
-            //   dS/dt + U dot del S = del dot beta grad S + H_q
-            // where S = q, q is a concentration
-            // tforces = rho H_q (since it's always density-weighted)
-            // visc = del dot beta grad S
-            //
-                    amrex::ParallelFor(force_bx, [tf, visc, rho]
-                    AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-                    { tf(i,j,k) = tf(i,j,k) / rho(i,j,k) + visc(i,j,k); });
-          }
-        }
+                const MultiFab& S_old = get_old_data(State_Type);
+                const auto& volfrac_old_array = S_old[S_mfi].const_array(Tracer);
+
+
+                // NOJUS DO VOF_AVERAGING FOR C_P AND DIVIIDE VISC BY C_P
+                if (do_temp && n + fscalar == Temp) {
+                    //
+                    // Solving
+                    //   dT/dt + U dot del T = ( del dot lambda grad T + H_T ) / (rho c_p)
+                    // with tforces = H_T/c_p (since it's always density-weighted), and
+                    // visc = del dot mu grad T, where mu = lambda/c_p
+                    //
+                    // Real visc_current = visc(i, j, k) / this->VOF_AVERAGING("cp", "linear", volfrac_old_array(i, j, k));
+                    amrex::ParallelFor(force_bx, [tf, visc, rho, this, volfrac_old_array] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                        if (VOF_status == 1) {
+                            tf(i, j, k) = (tf(i, j, k) + visc(i, j, k) / VOF_AVERAGING("cp", "linear", volfrac_old_array(i, j, k)) / rho(i, j, k));
+                        } else {
+                            tf(i, j, k) = (tf(i, j, k) + visc(i, j, k) / rho(i, j, k));
+                        }
+                    });
+                } else {
+                    if (advectionType[fscalar + n] == Conservative) {
+                        //
+                        // For tracers, Solving
+                        //   dS/dt + del dot (U S) = del dot beta grad (S/rho) + rho H_q
+                        // where S = rho q, q is a concentration
+                        // tforces = rho H_q (since it's always density-weighted)
+                        // visc = del dot beta grad (S/rho)
+                        //
+                        amrex::ParallelFor(force_bx, [tf, visc] AMREX_GPU_DEVICE(int i, int j, int k) noexcept { tf(i, j, k) += visc(i, j, k); });
+                    } else {
+                        //
+                        // Solving
+                        //   dS/dt + U dot del S = del dot beta grad S + H_q
+                        // where S = q, q is a concentration
+                        // tforces = rho H_q (since it's always density-weighted)
+                        // visc = del dot beta grad S
+                        //
+                        amrex::ParallelFor(force_bx, [tf, visc, rho] AMREX_GPU_DEVICE(int i, int j, int k) noexcept { tf(i, j, k) = tf(i, j, k) / rho(i, j, k) + visc(i, j, k); });
+                    }
+                }
             }
         }
     }
@@ -822,11 +1166,9 @@ NavierStokes::scalar_advection (Real dt,
 // terms at t^n+1/2.
 //
 
-void
-NavierStokes::scalar_update (Real dt,
-                             int  first_scalar,
-                             int  last_scalar)
-{
+void NavierStokes::scalar_update(Real dt,
+                                 int first_scalar,
+                                 int last_scalar) {
     BL_PROFILE("NavierStokes::scalar_update()");
 
     if (verbose) Print() << "... update scalars\n";
@@ -837,59 +1179,82 @@ NavierStokes::scalar_update (Real dt,
     for (int sigma = first_scalar; sigma <= last_scalar; sigma++)
         if (is_diffusive[sigma]) do_any_diffuse = true;
 
-    if (do_any_diffuse)
-      scalar_diffusion_update(dt, first_scalar, last_scalar);
+    if (do_any_diffuse) {
+        Print() << "Nojus : scalar_diffusion_update" << '\n';
+        scalar_diffusion_update(dt, first_scalar, last_scalar);
+    }
 
-    MultiFab&  S_new     = get_new_data(State_Type);
-//#ifdef AMREX_USE_EB
-//  set_body_state(S_new);
-//#endif
-    for (int sigma = first_scalar; sigma <= last_scalar; sigma++)
-    {
-       if (S_new.contains_nan(sigma,1,0))
-       {
-         Print() << "New scalar " << sigma << " contains Nans" << '\n';
-         exit(0);
-       }
+    MultiFab& S_new = get_new_data(State_Type);
+    // #ifdef AMREX_USE_EB
+    //   set_body_state(S_new);
+    // #endif
+
+
+
+    for (int sigma = first_scalar; sigma <= last_scalar; ++sigma) {
+
+        // Print() << "----- Printing " << sigma << " -----" << "\n";
+        // for (MFIter mfi(S_new); mfi.isValid(); ++mfi) {
+
+        //     const Box& bx = mfi.validbox();
+        //     auto const& sf = S_new.array(mfi, sigma);
+
+        //     for (int j = bx.smallEnd(1); j <= bx.bigEnd(1); ++j) {
+        //         for (int ii = bx.smallEnd(0); ii <= bx.bigEnd(0); ++ii) {
+        //             Print() << sf(ii, j, 0, 0) << ' ';
+        //         }
+        //         Print() << '\n';
+        //     }
+        // }
+        // Print() << "----------------------" << "\n";
+
+
+
+        if (S_new.contains_nan(sigma, 1, 0)) {
+            Print() << "New scalar " << sigma << " contains Nans" << '\n';
+            Print() << "first scalar = " << first_scalar << " last scalar = " << last_scalar << '\n';
+
+
+
+            exit(0);
+        }
     }
 }
 
-void
-NavierStokes::scalar_diffusion_update (Real dt,
-                                       int  first_scalar,
-                                       int  last_scalar)
-{
+void NavierStokes::scalar_diffusion_update(Real dt,
+                                           int first_scalar,
+                                           int last_scalar) {
     BL_PROFILE("NavierStokes::scalar_diffusion_update()");
 
     const MultiFab& Rh = get_rho_half_time();
 
-    int ng=1;
+    int ng = 1;
     const Real prev_time = state[State_Type].prevTime();
     const Real curr_time = state[State_Type].curTime();
 
-    FillPatch(*this,get_old_data(State_Type),ng,prev_time,State_Type,Density,NUM_SCALARS,Density);
-    FillPatch(*this,get_new_data(State_Type),ng,curr_time,State_Type,Density,NUM_SCALARS,Density);
+    FillPatch(*this, get_old_data(State_Type), ng, prev_time, State_Type, Density, NUM_SCALARS, Density);
+    FillPatch(*this, get_new_data(State_Type), ng, curr_time, State_Type, Density, NUM_SCALARS, Density);
 
     auto Snc = std::make_unique<MultiFab>();
     auto Snp1c = std::make_unique<MultiFab>();
 
     if (level > 0) {
-      auto& crselev = getLevel(level-1);
-      Snc->define(crselev.boxArray(), crselev.DistributionMap(), NUM_STATE, ng, MFInfo(), crselev.Factory());
-      FillPatch(crselev,*Snc  ,ng,prev_time,State_Type,0,NUM_STATE);
+        auto& crselev = getLevel(level - 1);
+        Snc->define(crselev.boxArray(), crselev.DistributionMap(), NUM_STATE, ng, MFInfo(), crselev.Factory());
+        FillPatch(crselev, *Snc, ng, prev_time, State_Type, 0, NUM_STATE);
 
-      Snp1c->define(crselev.boxArray(), crselev.DistributionMap(), NUM_STATE, ng, MFInfo(), crselev.Factory());
-      FillPatch(crselev,*Snp1c,ng,curr_time,State_Type,0,NUM_STATE);
+        Snp1c->define(crselev.boxArray(), crselev.DistributionMap(), NUM_STATE, ng, MFInfo(), crselev.Factory());
+        FillPatch(crselev, *Snp1c, ng, curr_time, State_Type, 0, NUM_STATE);
     }
 
-    const int nlev = (level ==0 ? 1 : 2);
-    Vector<MultiFab*> Sn(nlev,nullptr), Snp1(nlev,nullptr);
-    Sn[0]   = &(get_old_data(State_Type));
+    const int nlev = (level == 0 ? 1 : 2);
+    Vector<MultiFab*> Sn(nlev, nullptr), Snp1(nlev, nullptr);
+    Sn[0] = &(get_old_data(State_Type));
     Snp1[0] = &(get_new_data(State_Type));
 
-    if (nlev>1) {
-      Sn[1]   =  Snc.get() ;
-      Snp1[1] =  Snp1c.get() ;
+    if (nlev > 1) {
+        Sn[1] = Snc.get();
+        Snp1[1] = Snp1c.get();
     }
 
     const Vector<BCRec>& theBCs = AmrLevel::desc_lst[State_Type].getBCs();
@@ -897,113 +1262,120 @@ NavierStokes::scalar_diffusion_update (Real dt,
     FluxBoxes fb_diffn, fb_diffnp1;
     MultiFab **cmp_diffn = nullptr, **cmp_diffnp1 = nullptr;
 
-    MultiFab *delta_rhs = nullptr;
-    MultiFab *alpha = nullptr;
-    const int rhsComp = 0, alphaComp = 0, fluxComp  = 0;
+    MultiFab* delta_rhs = nullptr;
+    MultiFab* alpha = nullptr;
+    const int rhsComp = 0, alphaComp = 0, fluxComp = 0;
 
-    FluxBoxes fb_fluxn  (this);
+    FluxBoxes fb_fluxn(this);
     FluxBoxes fb_fluxnp1(this);
-    MultiFab** fluxn   = fb_fluxn.get();
+    MultiFab** fluxn = fb_fluxn.get();
     MultiFab** fluxnp1 = fb_fluxnp1.get();
 
     Vector<int> diffuse_comp(1);
 
-    for (int sigma = first_scalar; sigma <= last_scalar; sigma++)
-    {
-      if (verbose) {
-          Print()<<"scalar_diffusion_update "<<sigma<<" of "<<last_scalar<<"\n";
-      }
-
-      if (is_diffusive[sigma])
-      {
-        if (be_cn_theta != 1)
-        {
-          cmp_diffn = fb_diffn.define(this);
-          getDiffusivity(cmp_diffn, prev_time, sigma, 0, 1);
+    for (int sigma = first_scalar; sigma <= last_scalar; sigma++) {
+        if (verbose) {
+            Print() << "scalar_diffusion_update " << sigma << " of " << last_scalar << "\n";
         }
 
-        cmp_diffnp1 = fb_diffnp1.define(this);
-        getDiffusivity(cmp_diffnp1, curr_time, sigma, 0, 1);
+        if (is_diffusive[sigma]) {
+            if (be_cn_theta != 1) {
+                cmp_diffn = fb_diffn.define(this);
+                getDiffusivity(cmp_diffn, prev_time, sigma, 0, 1);
+            }
 
-        diffuse_comp[0] = is_diffusive[sigma];
-        const int rho_flag = Diffusion::set_rho_flag(diffusionType[sigma]);
+            cmp_diffnp1 = fb_diffnp1.define(this);
+            getDiffusivity(cmp_diffnp1, curr_time, sigma, 0, 1);
 
-        const bool add_old_time_divFlux = true;
+            diffuse_comp[0] = is_diffusive[sigma];
+            const int rho_flag = Diffusion::set_rho_flag(diffusionType[sigma]);
 
-        const int betaComp = 0;
-        const int Rho_comp = Density;
-        const int bc_comp  = sigma;
+            const bool add_old_time_divFlux = true;
 
-        diffusion->diffuse_scalar (Sn, Sn, Snp1, Snp1, sigma, 1, Rho_comp,
-                                   prev_time,curr_time,be_cn_theta,Rh,rho_flag,
-                                   fluxn,fluxnp1,fluxComp,delta_rhs,rhsComp,
-                                   alpha,alphaComp,
-                                   cmp_diffn,cmp_diffnp1,betaComp,
-                                   crse_ratio,theBCs[bc_comp],geom,
-                                   add_old_time_divFlux,
-                                   diffuse_comp);
+            const int betaComp = 0;
+            const int Rho_comp = Density;
+            const int bc_comp = sigma;
 
-        delete alpha;
-
-        //
-        // Increment the viscous flux registers
-        //
-        if (do_reflux)
-        {
-            FArrayBox fluxtot;
-            for (int d = 0; d < AMREX_SPACEDIM; d++)
-            {
-                MultiFab fluxes;
-
-                if (level < parent->finestLevel())
-                {
-                    fluxes.define(fluxn[d]->boxArray(), fluxn[d]->DistributionMap(), 1, 0, MFInfo(), Factory());
-                }
-
-                for (MFIter fmfi(*fluxn[d]); fmfi.isValid(); ++fmfi)
-                {
-                    const Box& ebox = (*fluxn[d])[fmfi].box();
-
-                    fluxtot.resize(ebox,1);
-                    Elixir fdata_i = fluxtot.elixir();
-
-                    auto const& ftot = fluxtot.array();
-                    auto const& fn   = fluxn[d]->array(fmfi);
-                    auto const& fnp1 = fluxnp1[d]->array(fmfi);
-
-                    amrex::ParallelFor(ebox, [ftot, fn, fnp1 ]
-                    AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-                    {
-                        ftot(i,j,k) = fn(i,j,k) + fnp1(i,j,k);
+            // NOJUS AVERAGING VOF
+            // CHANGE ONE
+            if (change_one == true and VOF_status == 1 and sigma == Temp) {
+                alpha = new MultiFab(Rh.boxArray(), Rh.DistributionMap(), Rh.nComp(), Rh.nGrow());
+                const MultiFab& S_old = get_old_data(State_Type);
+                for (MFIter mfi(*alpha, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                    const auto& bx = mfi.growntilebox();
+                    const auto& alpha_array = alpha->array(mfi);
+                    const auto& Told_array = S_old[mfi].const_array(Temp);
+                    const auto& levelset_old_array = S_old[mfi].const_array(Tracer2);
+                    const auto& volfrac_old_array = S_old[mfi].const_array(Tracer);
+                    amrex::ParallelFor(bx, [alpha_array, Told_array, levelset_old_array, volfrac_old_array, this] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                        alpha_array(i, j, k) = (this->VOF_AVERAGING("cp", "linear", volfrac_old_array(i, j, k)));
                     });
+                }
+            }
+            // CHANGE ONE END
+
+            diffusion->diffuse_scalar(Sn, Sn, Snp1, Snp1, sigma, 1, Rho_comp,
+                                      prev_time, curr_time, be_cn_theta, Rh, rho_flag,
+                                      fluxn, fluxnp1, fluxComp, delta_rhs, rhsComp,
+                                      alpha, alphaComp,
+                                      cmp_diffn, cmp_diffnp1, betaComp,
+                                      crse_ratio, theBCs[bc_comp], geom,
+                                      add_old_time_divFlux,
+                                      diffuse_comp);
+
+            delete alpha;
+
+            //
+            // Increment the viscous flux registers
+            //
+            if (do_reflux) {
+                FArrayBox fluxtot;
+                for (int d = 0; d < AMREX_SPACEDIM; d++) {
+                    MultiFab fluxes;
 
                     if (level < parent->finestLevel()) {
-                        fluxes[fmfi].copy<RunOn::Gpu>(fluxtot);
+                        fluxes.define(fluxn[d]->boxArray(), fluxn[d]->DistributionMap(), 1, 0, MFInfo(), Factory());
                     }
 
-                    if (level > 0) {
-                        getViscFluxReg().FineAdd(fluxtot,d,fmfi.index(),0,sigma,1,dt,RunOn::Gpu);
+                    for (MFIter fmfi(*fluxn[d]); fmfi.isValid(); ++fmfi) {
+                        const Box& ebox = (*fluxn[d])[fmfi].box();
+
+                        fluxtot.resize(ebox, 1);
+                        Elixir fdata_i = fluxtot.elixir();
+
+                        auto const& ftot = fluxtot.array();
+                        auto const& fn = fluxn[d]->array(fmfi);
+                        auto const& fnp1 = fluxnp1[d]->array(fmfi);
+
+                        amrex::ParallelFor(ebox, [ftot, fn, fnp1] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                            ftot(i, j, k) = fn(i, j, k) + fnp1(i, j, k);
+                        });
+
+                        if (level < parent->finestLevel()) {
+                            fluxes[fmfi].copy<RunOn::Gpu>(fluxtot);
+                        }
+
+                        if (level > 0) {
+                            getViscFluxReg().FineAdd(fluxtot, d, fmfi.index(), 0, sigma, 1, dt, RunOn::Gpu);
+                        }
+                    }  // mfi
+
+                    if (level < parent->finestLevel()) {
+                        getLevel(level + 1).getViscFluxReg().CrseInit(fluxes, d, 0, sigma, 1, -dt);
                     }
-                  } // mfi
 
-                  if (level < parent->finestLevel()) {
-                    getLevel(level+1).getViscFluxReg().CrseInit(fluxes,d,0,sigma,1,-dt);
-                  }
+                }  // d
+            }  // do_reflux
 
-            } // d
-        } // do_reflux
+            if (be_cn_theta != 1) {
+                fb_diffn.clear();
+            }
+            fb_diffnp1.clear();
 
-        if (be_cn_theta != 1) {
-            fb_diffn.clear();
-        }
-        fb_diffnp1.clear();
-
-    }//end if(is_diffusive)
+        }  // end if(is_diffusive)
     }
 }
-void
-NavierStokes::velocity_diffusion_update (Real dt)
-{
+void NavierStokes::velocity_diffusion_update(Real dt) {
     BL_PROFILE("NavierStokes::velocity_diffusion_update()");
 
     const Real strt_time = ParallelDescriptor::second();
@@ -1011,12 +1383,11 @@ NavierStokes::velocity_diffusion_update (Real dt)
     // Compute the viscous forcing.
     // Do following except at initial iteration.
     //
-    if (is_diffusive[Xvel])
-    {
+    if (is_diffusive[Xvel]) {
         int rho_flag = (do_mom_diff == 0) ? 1 : 3;
 
         FluxBoxes fb_viscn, fb_viscnp1;
-        MultiFab** loc_viscn   = nullptr;
+        MultiFab** loc_viscn = nullptr;
         MultiFab** loc_viscnp1 = nullptr;
 
         Real viscTime = state[State_Type].prevTime();
@@ -1027,48 +1398,44 @@ NavierStokes::velocity_diffusion_update (Real dt)
         loc_viscnp1 = fb_viscnp1.define(this);
         getViscosity(loc_viscnp1, viscTime);
 
-        diffusion->diffuse_velocity(dt,be_cn_theta,get_rho_half_time(),rho_flag,
-                                    nullptr,loc_viscn,viscn_cc,loc_viscnp1,viscnp1_cc);
+        diffusion->diffuse_velocity(dt, be_cn_theta, get_rho_half_time(), rho_flag,
+                                    nullptr, loc_viscn, viscn_cc, loc_viscnp1, viscnp1_cc);
     }
 
-    if (verbose)
-    {
-        Real run_time    = ParallelDescriptor::second() - strt_time;
+    if (verbose) {
+        Real run_time = ParallelDescriptor::second() - strt_time;
         const int IOProc = ParallelDescriptor::IOProcessorNumber();
 
-        ParallelDescriptor::ReduceRealMax(run_time,IOProc);
+        ParallelDescriptor::ReduceRealMax(run_time, IOProc);
 
         Print() << "NavierStokes:velocity_diffusion_update(): lev: " << level
                 << ", time: " << run_time << '\n';
     }
 }
 
-void
-NavierStokes::sum_integrated_quantities ()
-{
+void NavierStokes::sum_integrated_quantities() {
     const int finest_level = parent->finestLevel();
     const Real time = state[State_Type].curTime();
 
-    Vector<const MultiFab*> mf(finest_level+1);
+    Vector<const MultiFab*> mf(finest_level + 1);
 
     // Container to hold derived data
-    Vector<std::unique_ptr<MultiFab>> derived_mf(finest_level+1);
+    Vector<std::unique_ptr<MultiFab>> derived_mf(finest_level + 1);
     // Proper container for call to volumeWeightedSum
-    Vector<const MultiFab*> derived_mf_ptrs(finest_level+1);
+    Vector<const MultiFab*> derived_mf_ptrs(finest_level + 1);
 
-    for (int lev = 0; lev <= finest_level; lev++)
-    {
+    for (int lev = 0; lev <= finest_level; lev++) {
         NavierStokes& ns_level = getLevel(lev);
 
         mf[lev] = &ns_level.get_new_data(State_Type);
-        derived_mf[lev] = ns_level.derive("energy",time,0);
+        derived_mf[lev] = ns_level.derive("energy", time, 0);
         derived_mf_ptrs[lev] = derived_mf[lev].get();
     }
 
-    Real mass   = volumeWeightedSum(mf, Density,
-                                    parent->Geom(), parent->refRatio());
-    Real trac   = volumeWeightedSum(mf, Tracer,
-                                    parent->Geom(), parent->refRatio());
+    Real mass = volumeWeightedSum(mf, Density,
+                                  parent->Geom(), parent->refRatio());
+    Real trac = volumeWeightedSum(mf, Tracer,
+                                  parent->Geom(), parent->refRatio());
     Real energy = volumeWeightedSum(derived_mf_ptrs, 0,
                                     parent->Geom(), parent->refRatio());
 
@@ -1078,24 +1445,18 @@ NavierStokes::sum_integrated_quantities ()
     Print().SetPrecision(12) << "TIME= " << time << " KINETIC ENERGY= " << energy << '\n';
 }
 
-void
-NavierStokes::setPlotVariables()
-{
+void NavierStokes::setPlotVariables() {
     AmrLevel::setPlotVariables();
 }
 
-void
-NavierStokes::writePlotFilePre (const std::string& /*dir*/,
-                                std::ostream&  /*os*/)
-{
+void NavierStokes::writePlotFilePre(const std::string& /*dir*/,
+                                    std::ostream& /*os*/) {
 #ifdef AMREX_USE_EB
-    if ( set_plot_coveredCell_val )
-    {
-        for (amrex::Long i =0; i < state.size(); i++)
-        {
+    if (set_plot_coveredCell_val) {
+        for (amrex::Long i = 0; i < state.size(); i++) {
             auto& sdata = state[i].newData();
-        // only cell-centered state data goes into plotfile
-            if ( sdata.ixType().cellCentered() ){
+            // only cell-centered state data goes into plotfile
+            if (sdata.ixType().cellCentered()) {
                 // set covered values for ease of viewing
                 EB_set_covered(sdata, 0.0);
             }
@@ -1104,12 +1465,9 @@ NavierStokes::writePlotFilePre (const std::string& /*dir*/,
 #endif
 }
 
-void
-NavierStokes::writePlotFilePost (const std::string& dir,
-                                 std::ostream&  /*os*/)
-{
-    if (level == 0 && ParallelDescriptor::IOProcessor())
-    {
+void NavierStokes::writePlotFilePost(const std::string& dir,
+                                     std::ostream& /*os*/) {
+    if (level == 0 && ParallelDescriptor::IOProcessor()) {
         // job_info file with details about the run
         std::ofstream jobInfoFile;
         std::string FullPathJobInfoFile = dir;
@@ -1141,11 +1499,11 @@ NavierStokes::writePlotFilePost (const std::string& dir,
 
         // Convert now to tm struct for local timezone
         tm* localtm = localtime(&now);
-        jobInfoFile   << "output data / time: " << asctime(localtm);
+        jobInfoFile << "output data / time: " << asctime(localtm);
 
         char currentDir[FILENAME_MAX];
         if (getcwd(currentDir, FILENAME_MAX)) {
-          jobInfoFile << "output dir:         " << currentDir << '\n';
+            jobInfoFile << "output dir:         " << currentDir << '\n';
         }
 
         jobInfoFile << "\n\n";
@@ -1173,10 +1531,10 @@ NavierStokes::writePlotFilePost (const std::string& dir,
         const char* githash1 = buildInfoGetGitHash(1);
         const char* githash2 = buildInfoGetGitHash(2);
         if (strlen(githash1) > 0) {
-          jobInfoFile << "IAMR   git hash: " << githash1 << "\n";
+            jobInfoFile << "IAMR   git hash: " << githash1 << "\n";
         }
         if (strlen(githash2) > 0) {
-          jobInfoFile << "AMReX  git hash: " << githash2 << "\n";
+            jobInfoFile << "AMReX  git hash: " << githash2 << "\n";
         }
 
         jobInfoFile << "\n\n";
@@ -1190,7 +1548,6 @@ NavierStokes::writePlotFilePost (const std::string& dir,
         ParmParse::dumpTable(jobInfoFile, true);
 
         jobInfoFile.close();
-
     }
 
     //
@@ -1199,34 +1556,29 @@ NavierStokes::writePlotFilePost (const std::string& dir,
     // AMReX's tool particle_compare without writing a full checkpoint
     //
 #ifdef AMREX_PARTICLES
-    if (level == 0 && theNSPC() != 0 && particles_in_plotfile)
-    {
-      theNSPC()->Checkpoint(dir,"Particles");
+    if (level == 0 && theNSPC() != 0 && particles_in_plotfile) {
+        theNSPC()->Checkpoint(dir, "Particles");
     }
 #endif
 
 #ifdef AMREX_USE_EB
-    if ( set_plot_coveredCell_val )
-    {
-        for (amrex::Long i =0; i < state.size(); i++)
-        {
+    if (set_plot_coveredCell_val) {
+        for (amrex::Long i = 0; i < state.size(); i++) {
             auto& sdata = state[i].newData();
-        // only cell-centered state data goes into plotfile
-            if ( sdata.ixType().cellCentered() ){
+            // only cell-centered state data goes into plotfile
+            if (sdata.ixType().cellCentered()) {
                 // put COVERED_VAL back or set_body_state
                 EB_set_covered(sdata, COVERED_VAL);
             }
         }
     }
 #endif
-
 }
 
 std::unique_ptr<MultiFab>
-NavierStokes::derive (const std::string& name,
-                      Real               time,
-                      int                ngrow)
-{
+NavierStokes::derive(const std::string& name,
+                     Real time,
+                     int ngrow) {
 #ifdef AMREX_PARTICLES
     return ParticleDerive(name, time, ngrow);
 #else
@@ -1234,25 +1586,21 @@ NavierStokes::derive (const std::string& name,
 #endif
 }
 
-void
-NavierStokes::derive (const std::string& name,
-                      Real               time,
-                      MultiFab&          mf,
-                      int                dcomp)
-{
+void NavierStokes::derive(const std::string& name,
+                          Real time,
+                          MultiFab& mf,
+                          int dcomp) {
 #ifdef AMREX_PARTICLES
-        ParticleDerive(name,time,mf,dcomp);
+    ParticleDerive(name, time, mf, dcomp);
 #else
-        AmrLevel::derive(name,time,mf,dcomp);
+    AmrLevel::derive(name, time, mf, dcomp);
 #endif
 }
 
 //
 // Ensure state, and pressure are consistent.
 //
-void
-NavierStokes::post_init (Real stop_time)
-{
+void NavierStokes::post_init(Real stop_time) {
 
     if (level > 0)
         //
@@ -1260,10 +1608,10 @@ NavierStokes::post_init (Real stop_time)
         //
         return;
 
-    const int   finest_level = parent->finestLevel();
-    Real        dt_init      = 0.0;
-    Vector<Real> dt_save(finest_level+1);
-    Vector<int>  nc_save(finest_level+1);
+    const int finest_level = parent->finestLevel();
+    Real dt_init = 0.0;
+    Vector<Real> dt_save(finest_level + 1);
+    Vector<int> nc_save(finest_level + 1);
     //
     // Ensure state is consistent, i.e. velocity field is non-divergent,
     // pressure & Gradp have been initialized, Coarse levels are fine
@@ -1284,47 +1632,41 @@ NavierStokes::post_init (Real stop_time)
     if (sum_interval > 0)
         sum_integrated_quantities();
 
-    if (NavierStokesBase::avg_interval > 0)
-    {
-      NavierStokesBase::time_avg.resize(finest_level+1);
-      NavierStokesBase::time_avg_fluct.resize(finest_level+1);
-      NavierStokesBase::dt_avg.resize(finest_level+1);
-      NavierStokesBase::time_avg[level] = 0.;
-      NavierStokesBase::time_avg_fluct[level] = 0.;
-      NavierStokesBase::dt_avg[level] = 0.;
-      const amrex::Real dt_level = parent->dtLevel(level);
-      time_average(NavierStokesBase::time_avg[level], NavierStokesBase::time_avg_fluct[level], NavierStokesBase::dt_avg[level], dt_level);
+    if (NavierStokesBase::avg_interval > 0) {
+        NavierStokesBase::time_avg.resize(finest_level + 1);
+        NavierStokesBase::time_avg_fluct.resize(finest_level + 1);
+        NavierStokesBase::dt_avg.resize(finest_level + 1);
+        NavierStokesBase::time_avg[level] = 0.;
+        NavierStokesBase::time_avg_fluct[level] = 0.;
+        NavierStokesBase::dt_avg[level] = 0.;
+        const amrex::Real dt_level = parent->dtLevel(level);
+        time_average(NavierStokesBase::time_avg[level], NavierStokesBase::time_avg_fluct[level], NavierStokesBase::dt_avg[level], dt_level);
     }
-
 }
 
 //
 // Initialize the pressure by iterating the initial timestep
 //
 
-void
-NavierStokes::post_init_press (Real&        dt_init,
-                               Vector<int>&  nc_save,
-                               Vector<Real>& dt_save)
-{
-    if ( init_iter <= 0 )
-    {
-      parent->setDtLevel(dt_save);
-      parent->setNCycle(nc_save);
+void NavierStokes::post_init_press(Real& dt_init,
+                                   Vector<int>& nc_save,
+                                   Vector<Real>& dt_save) {
+    if (init_iter <= 0) {
+        parent->setDtLevel(dt_save);
+        parent->setNCycle(nc_save);
 
-      NavierStokes::initial_step = false;
+        NavierStokes::initial_step = false;
 
-      Print()<< "WARNING! post_init_press(): exiting without doing initial iterations because init_iter <= 0."<<std::endl;
+        Print() << "WARNING! post_init_press(): exiting without doing initial iterations because init_iter <= 0." << std::endl;
 
-      return;
+        return;
     }
 
-    const Real strt_time       = state[State_Type].curTime();
-    const int  finest_level    = parent->finestLevel();
+    const Real strt_time = state[State_Type].curTime();
+    const int finest_level = parent->finestLevel();
     NavierStokes::initial_iter = true;
 
-    if (verbose)
-    {
+    if (verbose) {
         Print() << std::endl
                 << "post_init_press(): "
                 << "doing initial pressure iterations with dt = "
@@ -1335,44 +1677,37 @@ NavierStokes::post_init_press (Real&        dt_init,
     //
     // Iterate over the advance function.
     //
-    for (int iter = 0; iter < init_iter; iter++)
-    {
+    for (int iter = 0; iter < init_iter; iter++) {
 
-        if (verbose)
-        {
+        if (verbose) {
             Print() << std::endl
                     << "post_init_press(): iter = " << iter
                     << std::endl;
         }
 
-        for (int k = 0; k <= finest_level; k++ )
-        {
-            getLevel(k).advance(strt_time,dt_init,1,1);
+        for (int k = 0; k <= finest_level; k++) {
+            getLevel(k).advance(strt_time, dt_init, 1, 1);
         }
 
         //
         // Constructs a guess at P.
         //
-        Vector<MultiFab*> sig(finest_level+1, nullptr);
+        Vector<MultiFab*> sig(finest_level + 1, nullptr);
 
-        for (int k = 0; k <= finest_level; k++)
-        {
+        for (int k = 0; k <= finest_level; k++) {
             sig[k] = &(getLevel(k).get_rho_half_time());
         }
 
-        if (projector)
-        {
-            projector->initialSyncProject(0,sig,dt_init,
-                                          strt_time,have_divu);
+        if (projector) {
+            projector->initialSyncProject(0, sig, dt_init,
+                                          strt_time, have_divu);
         }
 
-        for (int k = finest_level-1; k >= 0; k--)
-        {
+        for (int k = finest_level - 1; k >= 0; k--) {
             getLevel(k).avgDown();
         }
 
-        if (verbose)
-        {
+        if (verbose) {
             // initSyncProject project d(u)/dt, so new velocity
             // is actually the projected acceleration
             // We don't actually care because initial velocity state will be
@@ -1387,16 +1722,15 @@ NavierStokes::post_init_press (Real&        dt_init,
             printMaxValues();
         }
 
-        for (int k = 0; k <= finest_level; k++)
-        {
+        for (int k = 0; k <= finest_level; k++) {
             //
             // Reset state variables to initial time, but
             // do not reset pressure variable, only pressure time.
-        // do not reset dsdt variable, only dsdt time.
+            // do not reset dsdt variable, only dsdt time.
             //
-        // The reset of data is ultimately achieved via a swap and swap back to
-        // preserve old_data. resetState ends up calling swap(old_data, new_data)
-        // but then advance_setup also ends up calling swap(old_data, new_data).
+            // The reset of data is ultimately achieved via a swap and swap back to
+            // preserve old_data. resetState ends up calling swap(old_data, new_data)
+            // but then advance_setup also ends up calling swap(old_data, new_data).
             // Since pressure is not reset, after advance_setup, the next step will
             // progress with p_old==p_new.
             getLevel(k).resetState(strt_time, dt_init, dt_init);
@@ -1409,52 +1743,47 @@ NavierStokes::post_init_press (Real&        dt_init,
     //
     // Re-instate timestep.
     //
-    for (int k = 0; k <= finest_level; k++)
-    {
-        getLevel(k).setTimeLevel(strt_time,dt_save[k],dt_save[k]);
+    for (int k = 0; k <= finest_level; k++) {
+        getLevel(k).setTimeLevel(strt_time, dt_save[k], dt_save[k]);
     }
 
     parent->setDtLevel(dt_save);
     parent->setNCycle(nc_save);
 
     // Add space to output if verbose
-    if (verbose)
-    {
+    if (verbose) {
         Print() << std::endl
                 << "post_init_press(): exiting after " << init_iter << " iterations"
                 << std::endl
                 << "After initial iterations: "
                 << std::endl;
         printMaxValues();
-        Print() << std::endl << std::endl;
+        Print() << std::endl
+                << std::endl;
     }
-
 }
 
 //
 // The Mac Sync correction function
 //
-void
-NavierStokes::mac_sync ()
-{
+void NavierStokes::mac_sync() {
     BL_PROFILE_REGION_START("R::NavierStokes::mac_sync()");
     BL_PROFILE("NavierStokes::mac_sync()");
 
     if (!do_reflux) return;
 
-    if (verbose)
-    {
+    if (verbose) {
         Print() << std::endl
-                << "mac_sync() on level "<<level
+                << "mac_sync() on level " << level
                 << std::endl;
     }
 
-    const int  numscal        = NUM_STATE - AMREX_SPACEDIM;
-    const Real prev_time      = state[State_Type].prevTime();
-    const Real dt             = parent->dtLevel(level);
-    MultiFab*  DeltaSsync     = nullptr;// hold (Delta rho)*q for conserved quantities
+    const int numscal = NUM_STATE - AMREX_SPACEDIM;
+    const Real prev_time = state[State_Type].prevTime();
+    const Real dt = parent->dtLevel(level);
+    MultiFab* DeltaSsync = nullptr;  // hold (Delta rho)*q for conserved quantities
     // does this have ghosts filled?
-    MultiFab&  Rh             = get_rho_half_time();
+    MultiFab& Rh = get_rho_half_time();
 
 #ifdef AMREX_USE_EB
     const int nghost = umac_n_grow;
@@ -1462,34 +1791,33 @@ NavierStokes::mac_sync ()
     const int nghost = 0;
 #endif
 
-    Array<MultiFab*,AMREX_SPACEDIM> Ucorr;
-    for (int idim = 0; idim < AMREX_SPACEDIM; ++idim)
-    {
-      const BoxArray& edgeba = getEdgeBoxArray(idim);
+    Array<MultiFab*, AMREX_SPACEDIM> Ucorr;
+    for (int idim = 0; idim < AMREX_SPACEDIM; ++idim) {
+        const BoxArray& edgeba = getEdgeBoxArray(idim);
 
-      Ucorr[idim]= new MultiFab(edgeba,dmap,1,nghost,MFInfo(),Factory());
+        Ucorr[idim] = new MultiFab(edgeba, dmap, 1, nghost, MFInfo(), Factory());
     }
 
     sync_setup(DeltaSsync);
     //
     // Compute the u_mac for the correction.
     //
-    Vector<BCRec> rho_math_bc = fetchBCArray(State_Type,Density,1);
-    mac_projector->mac_sync_solve(level,dt,Rh,rho_math_bc[0],fine_ratio,Ucorr);
+    Vector<BCRec> rho_math_bc = fetchBCArray(State_Type, Density, 1);
+    mac_projector->mac_sync_solve(level, dt, Rh, rho_math_bc[0], fine_ratio, Ucorr);
     //
     // Update coarse grid state by adding correction from mac_sync solve
     // the correction is the advective tendency of the new velocities.
     //
     MultiFab& S_new = get_new_data(State_Type);
-    mac_projector->mac_sync_compute(level,Ucorr,Vsync,Ssync,
-                    advectionType, prev_time,dt,
-                    NUM_STATE,be_cn_theta,
-                    do_mom_diff);
+    mac_projector->mac_sync_compute(level, Ucorr, Vsync, Ssync,
+                                    advectionType, prev_time, dt,
+                                    NUM_STATE, be_cn_theta,
+                                    do_mom_diff);
     //
     // Delete Ucorr; we're done with it.
     //
     for (int idim = 0; idim < AMREX_SPACEDIM; ++idim)
-      delete Ucorr[idim];
+        delete Ucorr[idim];
 
 
     //
@@ -1499,82 +1827,72 @@ NavierStokes::mac_sync ()
     // This increment will be added back after the diffusive sync.
     //
     int iconserved = -1;
-    for (int istate = AMREX_SPACEDIM; istate < NUM_STATE; istate++)
-    {
-      if (istate != Density && advectionType[istate] == Conservative)
-      {
-    iconserved++;
+    for (int istate = AMREX_SPACEDIM; istate < NUM_STATE; istate++) {
+        if (istate != Density && advectionType[istate] == Conservative) {
+            iconserved++;
 #ifdef _OPENMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
-    for (MFIter mfi(S_new,TilingIfNotGPU()); mfi.isValid(); ++mfi)
-    {
-        const Box&  bx       = mfi.tilebox();
-        auto const& rho      = S_new.array(mfi,Density);
-        auto const& Snew     = S_new.array(mfi,istate);
-        auto const& dSsync   = DeltaSsync->array(mfi);
-        auto const& drhosync = Ssync.array(mfi,Density-AMREX_SPACEDIM);
-        auto const& ssync    = Ssync.array(mfi,istate-AMREX_SPACEDIM);
+            for (MFIter mfi(S_new, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                const Box& bx = mfi.tilebox();
+                auto const& rho = S_new.array(mfi, Density);
+                auto const& Snew = S_new.array(mfi, istate);
+                auto const& dSsync = DeltaSsync->array(mfi);
+                auto const& drhosync = Ssync.array(mfi, Density - AMREX_SPACEDIM);
+                auto const& ssync = Ssync.array(mfi, istate - AMREX_SPACEDIM);
 
-        amrex::ParallelFor(bx, [rho, Snew, dSsync, drhosync, ssync, iconserved ]
-        AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-        {
-          dSsync(i,j,k,iconserved) = Snew(i,j,k) * drhosync(i,j,k) / rho(i,j,k);
-          ssync(i,j,k) -= dSsync(i,j,k,iconserved);
-        });
-    }
-      }
+                amrex::ParallelFor(bx, [rho, Snew, dSsync, drhosync, ssync, iconserved] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                    dSsync(i, j, k, iconserved) = Snew(i, j, k) * drhosync(i, j, k) / rho(i, j, k);
+                    ssync(i, j, k) -= dSsync(i, j, k, iconserved);
+                });
+            }
+        }
     }
 
-    if (do_mom_diff == 1)
-    {
+    if (do_mom_diff == 1) {
 #ifdef _OPENMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
-      for (MFIter mfi(S_new, TilingIfNotGPU()); mfi.isValid(); ++mfi)
-      {
-        const Box& bx = mfi.tilebox();
-        auto const& rho_c    = S_new.array(mfi,Density);
-        auto const& vsync    = Vsync.array(mfi,Xvel);
-        amrex::ParallelFor(bx, [rho_c, vsync]
-        AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-        {
-      for (int n = 0; n < AMREX_SPACEDIM; n++) {
-        vsync(i,j,k,n) /= rho_c(i,j,k);
-      }
-    });
-      }
+        for (MFIter mfi(S_new, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            const Box& bx = mfi.tilebox();
+            auto const& rho_c = S_new.array(mfi, Density);
+            auto const& vsync = Vsync.array(mfi, Xvel);
+            amrex::ParallelFor(bx, [rho_c, vsync] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                for (int n = 0; n < AMREX_SPACEDIM; n++) {
+                    vsync(i, j, k, n) /= rho_c(i, j, k);
+                }
+            });
+        }
     }
     //
     // Compute viscous sync.
     //
-    if (is_diffusive[Xvel])
-    {
-      int rho_flag = (do_mom_diff == 0) ? 1 : 3;
+    if (is_diffusive[Xvel]) {
+        int rho_flag = (do_mom_diff == 0) ? 1 : 3;
 
-      MultiFab** loc_viscn = nullptr;
-      FluxBoxes fb_viscn;
+        MultiFab** loc_viscn = nullptr;
+        FluxBoxes fb_viscn;
 
-      Real viscTime = state[State_Type].prevTime();
-      loc_viscn = fb_viscn.define(this);
-      getViscosity(loc_viscn, viscTime);
+        Real viscTime = state[State_Type].prevTime();
+        loc_viscn = fb_viscn.define(this);
+        getViscosity(loc_viscn, viscTime);
 
-      diffusion->diffuse_Vsync(Vsync,dt,be_cn_theta,Rh,rho_flag,loc_viscn,0);
+        diffusion->diffuse_Vsync(Vsync, dt, be_cn_theta, Rh, rho_flag, loc_viscn, 0);
     }
 
     FluxBoxes fb_SC;
-    MultiFab** fluxSC        = nullptr;
-    bool       any_diffusive = false;
-    for (int sigma  = 0; sigma < numscal; sigma++)
-      if (is_diffusive[AMREX_SPACEDIM+sigma])
-    any_diffusive = true;
+    MultiFab** fluxSC = nullptr;
+    bool any_diffusive = false;
+    for (int sigma = 0; sigma < numscal; sigma++)
+        if (is_diffusive[AMREX_SPACEDIM + sigma])
+            any_diffusive = true;
 
     if (any_diffusive) {
-      fluxSC = fb_SC.define(this);
+        fluxSC = fb_SC.define(this);
     }
 
     Vector<int> diffuse_comp(1);
-    int ng=1;
+    int ng = 1;
     const Real curr_time = state[State_Type].curTime();
 
     // Diffusion solver switches
@@ -1582,82 +1900,97 @@ NavierStokes::mac_sync ()
     const bool add_old_time_divFlux = false;
 
     const int nlev = 1;
-    Vector<MultiFab*> Snp1(nlev,nullptr);
+    Vector<MultiFab*> Snp1(nlev, nullptr);
 
-    MultiFab dSsync(grids,dmap,NUM_STATE,1,MFInfo(),Factory());
+    MultiFab dSsync(grids, dmap, NUM_STATE, 1, MFInfo(), Factory());
     Snp1[0] = &dSsync;
 
-    Vector<MultiFab*> Rhonp1(nlev,nullptr);
+    Vector<MultiFab*> Rhonp1(nlev, nullptr);
     Rhonp1[0] = &(get_new_data(State_Type));
     int Rho_comp = Density;
 
-    FluxBoxes fb_fluxn  (this);
-    MultiFab** fluxn   = fb_fluxn.get();
+    FluxBoxes fb_fluxn(this);
+    MultiFab** fluxn = fb_fluxn.get();
+
+    Print() << "Before" << std::endl;
 
     const Vector<BCRec>& theBCs = AmrLevel::desc_lst[State_Type].getBCs();
 
-    for (int sigma = 0; sigma<numscal; sigma++)
-    {
-      const int state_ind = AMREX_SPACEDIM + sigma;
-      const int rho_flag  = Diffusion::set_rho_flag(diffusionType[state_ind]);
+    for (int sigma = 0; sigma < numscal; sigma++) {
+        const int state_ind = AMREX_SPACEDIM + sigma;
+        const int rho_flag = Diffusion::set_rho_flag(diffusionType[state_ind]);
 
-      if (is_diffusive[state_ind])
-      {
-        Snp1[0]->setVal(0.,state_ind,1,ng);
+        if (is_diffusive[state_ind]) {
+            Snp1[0]->setVal(0., state_ind, 1, ng);
 
-        FluxBoxes fb_diffnp1;
-        MultiFab** cmp_diffnp1=nullptr, **cmp_diffn=nullptr;
+            FluxBoxes fb_diffnp1;
+            MultiFab **cmp_diffnp1 = nullptr, **cmp_diffn = nullptr;
 
-        Real diffTime = state[State_Type].curTime();
-        cmp_diffnp1 = fb_diffnp1.define(this);
-        getDiffusivity(cmp_diffnp1, diffTime, AMREX_SPACEDIM+sigma,0,1);
+            Real diffTime = state[State_Type].curTime();
+            cmp_diffnp1 = fb_diffnp1.define(this);
+            getDiffusivity(cmp_diffnp1, diffTime, AMREX_SPACEDIM + sigma, 0, 1);
 
-        int S_comp = state_ind;
-        const int num_comp = 1;
-        const int fluxComp  = 0;
-        MultiFab *delta_rhs = &Ssync;
-        int rhsComp = sigma;
-        MultiFab *alpha_in = nullptr;
-        const int alphaComp = 0;
-        int betaComp = 0;
+            int S_comp = state_ind;
+            const int num_comp = 1;
+            const int fluxComp = 0;
+            MultiFab* delta_rhs = &Ssync;
+            int rhsComp = sigma;
+            MultiFab* alpha_in = nullptr;
+            const int alphaComp = 0;
+            int betaComp = 0;
 
-        diffuse_comp[0] = is_diffusive[AMREX_SPACEDIM+sigma];
 
-        diffusion->diffuse_scalar ({},{},Snp1,Rhonp1,
-                                   S_comp,num_comp,Rho_comp,
-                                   prev_time,curr_time,be_cn_theta,
-                                   Rh,rho_flag,
-                                   fluxn,fluxSC,fluxComp,
-                                   delta_rhs,rhsComp,
-                                   alpha_in,alphaComp,
-                                   cmp_diffn,cmp_diffnp1,betaComp,
-                                   crse_ratio,theBCs[state_ind],geom,
-                                   add_old_time_divFlux,diffuse_comp);
+            // NOJUS VOF AVERAGING
+            Print() << "RUNNING mac_sync with VOF_status = " << VOF_status << std::endl;
+            // CHANGE TWO
+            if (change_two == true and VOF_status == 1 and sigma == Temp) {
+                alpha_in = new MultiFab(Rh.boxArray(), Rh.DistributionMap(), Rh.nComp(), Rh.nGrow());
+                const MultiFab& S_old = get_old_data(State_Type);
+                for (MFIter mfi(*alpha_in, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                    const auto& bx = mfi.growntilebox();
+                    const auto& alpha_array = alpha_in->array(mfi);
+                    const auto& volfrac_old_array = S_old[mfi].const_array(Tracer);
+                    amrex::ParallelFor(bx, [alpha_array, volfrac_old_array, this] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                        alpha_array(i, j, k) = (this->VOF_AVERAGING("cp", "linear", volfrac_old_array(i, j, k)));
+                    });
+                }
+            }
+            // CHANGE TWO END
 
-        delete alpha_in;
+            diffuse_comp[0] = is_diffusive[AMREX_SPACEDIM + sigma];
 
-        MultiFab::Copy(Ssync,*Snp1[0],state_ind,sigma,1,0);
+            diffusion->diffuse_scalar({}, {}, Snp1, Rhonp1,
+                                      S_comp, num_comp, Rho_comp,
+                                      prev_time, curr_time, be_cn_theta,
+                                      Rh, rho_flag,
+                                      fluxn, fluxSC, fluxComp,
+                                      delta_rhs, rhsComp,
+                                      alpha_in, alphaComp,
+                                      cmp_diffn, cmp_diffnp1, betaComp,
+                                      crse_ratio, theBCs[state_ind], geom,
+                                      add_old_time_divFlux, diffuse_comp);
 
-        //
-        // Increment the viscous flux registers
-        //
-        if (level > 0)
+            delete alpha_in;
+
+            MultiFab::Copy(Ssync, *Snp1[0], state_ind, sigma, 1, 0);
+
+            //
+            // Increment the viscous flux registers
+            //
+            if (level > 0) {
+                for (int d = 0; d < AMREX_SPACEDIM; d++) {
+                    getViscFluxReg().FineAdd(*fluxSC[d], d, 0, state_ind, 1, dt);
+                }
+            }
+        } else  // state component not diffusive
         {
-          for (int d = 0; d < AMREX_SPACEDIM; d++)
-          {
-             getViscFluxReg().FineAdd(*fluxSC[d],d,0,state_ind,1,dt);
-          }
+            //
+            // The following used to be done in mac_sync_compute.  Ssync is
+            // the source for a rate of change to S over the time step, so
+            // Ssync*dt is the source to the actual sync amount.
+            //
+            Ssync.mult(dt, sigma, 1, Ssync.nGrow());
         }
-      }
-      else // state component not diffusive
-      {
-      //
-      // The following used to be done in mac_sync_compute.  Ssync is
-      // the source for a rate of change to S over the time step, so
-      // Ssync*dt is the source to the actual sync amount.
-      //
-        Ssync.mult(dt,sigma,1,Ssync.nGrow());
-      }
     }
 
     //
@@ -1666,62 +1999,58 @@ NavierStokes::mac_sync ()
     // (See Pember, et. al., LBNL-41339, Jan. 1989)
     //
     iconserved = -1;
-    for (int istate = AMREX_SPACEDIM; istate < NUM_STATE; istate++)
-    {
-      if (istate != Density && advectionType[istate] == Conservative)
-      {
-    iconserved++;
+    for (int istate = AMREX_SPACEDIM; istate < NUM_STATE; istate++) {
+        if (istate != Density && advectionType[istate] == Conservative) {
+            iconserved++;
 
-    // Must multiply by dt to agree with the factor of dt just put
-    // into Ssync above.
-    MultiFab::Saxpy(Ssync,dt,*DeltaSsync,iconserved,istate-AMREX_SPACEDIM,1,0);
-      }
+            // Must multiply by dt to agree with the factor of dt just put
+            // into Ssync above.
+            MultiFab::Saxpy(Ssync, dt, *DeltaSsync, iconserved, istate - AMREX_SPACEDIM, 1, 0);
+        }
     }
     //
     // Add the sync correction to the state.
     //
-    MultiFab::Add(S_new,Ssync,0,AMREX_SPACEDIM,numscal,0);
+    MultiFab::Add(S_new, Ssync, 0, AMREX_SPACEDIM, numscal, 0);
     //
     // Update rho_ctime after rho is updated with Ssync.
     //
     make_rho_curr_time();
 
-    if (level > 0) incrRhoAvg(Ssync,Density-AMREX_SPACEDIM,1.0);
+    if (level > 0) incrRhoAvg(Ssync, Density - AMREX_SPACEDIM, 1.0);
     //
     // Get boundary conditions.
     //
     const auto N = int(grids.size());
 
-    Vector<int*>         sync_bc(N);
-    Vector< Vector<int> > sync_bc_array(N);
+    Vector<int*> sync_bc(N);
+    Vector<Vector<int>> sync_bc_array(N);
 
-    for (int i = 0; i < N; i++)
-    {
-      sync_bc_array[i] = getBCArray(State_Type,i,Density,numscal);
-      sync_bc[i]       = sync_bc_array[i].dataPtr();
+    for (int i = 0; i < N; i++) {
+        sync_bc_array[i] = getBCArray(State_Type, i, Density, numscal);
+        sync_bc[i] = sync_bc_array[i].dataPtr();
     }
     //
     // Interpolate the sync correction to the finer levels,
     //  and update rho_ctime, rhoAvg at those levels.
     //
-    IntVect    ratio = IntVect::TheUnitVector();
-    const Real mult  = 1.0;
-    for (int lev = level+1; lev <= parent->finestLevel(); lev++)
-    {
-      ratio                     *= parent->refRatio(lev-1);
-      NavierStokes&     fine_lev = getLevel(lev);
-      const BoxArray& fine_grids = fine_lev.boxArray();
-      MultiFab sync_incr(fine_grids,fine_lev.DistributionMap(),numscal,0,MFInfo(),fine_lev.Factory());
-      sync_incr.setVal(0.0);
+    IntVect ratio = IntVect::TheUnitVector();
+    const Real mult = 1.0;
+    for (int lev = level + 1; lev <= parent->finestLevel(); lev++) {
+        ratio *= parent->refRatio(lev - 1);
+        NavierStokes& fine_lev = getLevel(lev);
+        const BoxArray& fine_grids = fine_lev.boxArray();
+        MultiFab sync_incr(fine_grids, fine_lev.DistributionMap(), numscal, 0, MFInfo(), fine_lev.Factory());
+        sync_incr.setVal(0.0);
 
-      SyncInterp(Ssync,level,sync_incr,lev,ratio,0,0,
-         numscal,1,mult,sync_bc.dataPtr());
+        SyncInterp(Ssync, level, sync_incr, lev, ratio, 0, 0,
+                   numscal, 1, mult, sync_bc.dataPtr());
 
-      MultiFab& Sf_new = fine_lev.get_new_data(State_Type);
-      MultiFab::Add(Sf_new,sync_incr,0,Density,numscal,0);
+        MultiFab& Sf_new = fine_lev.get_new_data(State_Type);
+        MultiFab::Add(Sf_new, sync_incr, 0, Density, numscal, 0);
 
-      fine_lev.make_rho_curr_time();
-      fine_lev.incrRhoAvg(sync_incr,Density-AMREX_SPACEDIM,1.0);
+        fine_lev.make_rho_curr_time();
+        fine_lev.incrRhoAvg(sync_incr, Density - AMREX_SPACEDIM, 1.0);
     }
 
     sync_cleanup(DeltaSsync);
@@ -1732,9 +2061,7 @@ NavierStokes::mac_sync ()
 //
 // The reflux function
 //
-void
-NavierStokes::reflux ()
-{
+void NavierStokes::reflux() {
     if (level == parent->finestLevel())
         return;
 
@@ -1744,9 +2071,9 @@ NavierStokes::reflux ()
     //
     // First do refluxing step.
     //
-    auto&         fr_adv  = getAdvFluxReg(level+1);
-    FluxRegister& fr_visc = getViscFluxReg(level+1);
-    const Real    dt_crse = parent->dtLevel(level);
+    auto& fr_adv = getAdvFluxReg(level + 1);
+    FluxRegister& fr_visc = getViscFluxReg(level + 1);
+    const Real dt_crse = parent->dtLevel(level);
     //
     // It is important, for do_mom_diff == 0, to do the viscous
     //   refluxing first, since this will be divided by rho_half
@@ -1755,50 +2082,44 @@ NavierStokes::reflux ()
     //   be divided by rho^(n+1) in level_sync.
     //
 
-    fr_visc.Reflux(Vsync,volume,1.0,0,0,AMREX_SPACEDIM,geom);
-    fr_visc.Reflux(Ssync,volume,1.0,AMREX_SPACEDIM,0,NUM_STATE-AMREX_SPACEDIM,geom);
+    fr_visc.Reflux(Vsync, volume, 1.0, 0, 0, AMREX_SPACEDIM, geom);
+    fr_visc.Reflux(Ssync, volume, 1.0, AMREX_SPACEDIM, 0, NUM_STATE - AMREX_SPACEDIM, geom);
 
     const MultiFab& Rh = get_rho_half_time();
 
-    if (do_mom_diff == 0)
-    {
+    if (do_mom_diff == 0) {
 #ifdef _OPENMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
-      for (MFIter mfi(Vsync,TilingIfNotGPU()); mfi.isValid(); ++mfi)
-      {
-         const Box&  bx      = mfi.tilebox();
-         auto const& vsync   = Vsync.array(mfi);
-         auto const& rhohalf = Rh.array(mfi);
+        for (MFIter mfi(Vsync, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            const Box& bx = mfi.tilebox();
+            auto const& vsync = Vsync.array(mfi);
+            auto const& rhohalf = Rh.array(mfi);
 
-         amrex::ParallelFor(bx, AMREX_SPACEDIM, [vsync, rhohalf]
-         AMREX_GPU_DEVICE (int i, int j, int k, int n) noexcept
-         {
-            vsync(i,j,k,n) /= rhohalf(i,j,k);
-         });
-      }
+            amrex::ParallelFor(bx, AMREX_SPACEDIM, [vsync, rhohalf] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
+                vsync(i, j, k, n) /= rhohalf(i, j, k);
+            });
+        }
     }
 
-    for (int istate = AMREX_SPACEDIM; istate < NUM_STATE; istate++)
-    {
-      if (advectionType[istate] == NonConservative)
-      {
-          MultiFab::Divide(Ssync,Rh,0,istate-AMREX_SPACEDIM,1,0);
-      }
+    for (int istate = AMREX_SPACEDIM; istate < NUM_STATE; istate++) {
+        if (advectionType[istate] == NonConservative) {
+            MultiFab::Divide(Ssync, Rh, 0, istate - AMREX_SPACEDIM, 1, 0);
+        }
     }
 
 #ifdef AMREX_USE_EB
-    fr_adv.Reflux(Vsync,*volfrac,              0, 0,           AMREX_SPACEDIM);
-    fr_adv.Reflux(Ssync,*volfrac, AMREX_SPACEDIM, 0, NUM_STATE-AMREX_SPACEDIM);
+    fr_adv.Reflux(Vsync, *volfrac, 0, 0, AMREX_SPACEDIM);
+    fr_adv.Reflux(Ssync, *volfrac, AMREX_SPACEDIM, 0, NUM_STATE - AMREX_SPACEDIM);
 #else
-    fr_adv.Reflux(Vsync,              0, 0,          AMREX_SPACEDIM);
-    fr_adv.Reflux(Ssync, AMREX_SPACEDIM, 0,NUM_STATE-AMREX_SPACEDIM);
+    fr_adv.Reflux(Vsync, 0, 0, AMREX_SPACEDIM);
+    fr_adv.Reflux(Ssync, AMREX_SPACEDIM, 0, NUM_STATE - AMREX_SPACEDIM);
 #endif
-    const Real    scale   = 1.0/dt_crse;
+    const Real scale = 1.0 / dt_crse;
     Vsync.mult(scale);
     Ssync.mult(scale);
 
-    const BoxArray& fine_boxes = getLevel(level+1).boxArray();
+    const BoxArray& fine_boxes = getLevel(level + 1).boxArray();
     //
     // Zero out coarse grid cells which underlie fine grid cells.
     //
@@ -1809,45 +2130,39 @@ NavierStokes::reflux ()
 #ifdef _OPENMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
-   {
-      std::vector< std::pair<int,Box> > isects;
-      for (MFIter mfi(Vsync,TilingIfNotGPU()); mfi.isValid(); ++mfi)
-      {
-         const Box& bx = mfi.growntilebox();
-         auto const& vsync   = Vsync.array(mfi);
-         auto const& ssync   = Ssync.array(mfi);
-         int nstate          = NUM_STATE;
+    {
+        std::vector<std::pair<int, Box>> isects;
+        for (MFIter mfi(Vsync, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+            const Box& bx = mfi.growntilebox();
+            auto const& vsync = Vsync.array(mfi);
+            auto const& ssync = Ssync.array(mfi);
+            int nstate = NUM_STATE;
 
-         baf.intersections(bx,isects);
+            baf.intersections(bx, isects);
 
-     for (const auto& is : isects)
-     {
-        amrex::ParallelFor(is.second, [vsync, ssync, nstate]
-            AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-            {
-               for (int n = 0; n < AMREX_SPACEDIM; n++) {
-                  vsync(i,j,k,n) = 0.0;
-               }
-               for (int n = 0; n < nstate-AMREX_SPACEDIM; n++) {
-                  ssync(i,j,k,n) = 0.0;
-               }
-            });
+            for (const auto& is : isects) {
+                amrex::ParallelFor(is.second, [vsync, ssync, nstate] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                    for (int n = 0; n < AMREX_SPACEDIM; n++) {
+                        vsync(i, j, k, n) = 0.0;
+                    }
+                    for (int n = 0; n < nstate - AMREX_SPACEDIM; n++) {
+                        ssync(i, j, k, n) = 0.0;
+                    }
+                });
+            }
         }
-      }
-   }
+    }
 }
 
 //
 // Average fine information from the complete set of state types to coarse.
 //
 
-void
-NavierStokes::avgDown ()
-{
+void NavierStokes::avgDown() {
     if (level == parent->finestLevel())
         return;
 
-    auto&   fine_lev = getLevel(level+1);
+    auto& fine_lev = getLevel(level + 1);
     //
     // Average down the State and Pressure at the new time.
     //
@@ -1856,19 +2171,17 @@ NavierStokes::avgDown ()
     //
     // Next average down divu and dSdT at new time.
     //
-    if (have_divu)
-    {
+    if (have_divu) {
         MultiFab& Divu_crse = get_new_data(Divu_Type);
         MultiFab& Divu_fine = fine_lev.get_new_data(Divu_Type);
 
-    average_down(Divu_fine, Divu_crse, 0, 1);
+        average_down(Divu_fine, Divu_crse, 0, 1);
     }
-    if (have_dsdt)
-    {
+    if (have_dsdt) {
         MultiFab& Dsdt_crse = get_new_data(Dsdt_Type);
         MultiFab& Dsdt_fine = fine_lev.get_new_data(Dsdt_Type);
 
-    average_down(Dsdt_fine, Dsdt_crse, 0, 1);
+        average_down(Dsdt_fine, Dsdt_crse, 0, 1);
     }
 }
 
@@ -1876,36 +2189,31 @@ NavierStokes::avgDown ()
 // Default divU is set to zero.
 //
 
-void
-NavierStokes::calc_divu (Real      time,
-                         Real      /*dt*/,
-                         MultiFab& divu)
-{
+void NavierStokes::calc_divu(Real time,
+                             Real /*dt*/,
+                             MultiFab& divu) {
     BL_PROFILE("NavierStokes::calc_divu()");
 
-    if (have_divu)
-    {
+    if (have_divu) {
         // Don't think we need this here, but then ghost cells are uninitialized
         // divu.setVal(0);
-
-        if (do_temp && visc_coef[Temp] > 0.0)
-        {
+        // return;
+        if (do_temp && visc_coef[Temp] > 0.0 and thermal_incompressibility == 0) {
             // Compute Div(U) = Div(lambda * Grad(T))/(c_p*rho*T)
             //                = Div(temp_cond_coeff * Grad(T)) / (rho*T)
             // where temp_cond_coef = lambda/cp
-            getViscTerms(divu,Temp,1,time);
+            getViscTerms(divu, Temp, 1, time);
 
-            const MultiFab&   rhotime = get_rho(time);
+            const MultiFab& rhotime = get_rho(time);
 
-            FillPatchIterator temp_fpi(*this,divu,0,time,State_Type,Temp,1);
+            FillPatchIterator temp_fpi(*this, divu, 0, time, State_Type, Temp, 1);
             MultiFab& tmf = temp_fpi.get_mf();
 
 #ifdef _OPENMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
-            for ( MFIter rho_mfi(rhotime,TilingIfNotGPU()); rho_mfi.isValid(); ++rho_mfi)
-            {
-                const Box&  bx  = rho_mfi.tilebox();
+            for (MFIter rho_mfi(rhotime, TilingIfNotGPU()); rho_mfi.isValid(); ++rho_mfi) {
+                const Box& bx = rho_mfi.tilebox();
                 auto const& div = divu.array(rho_mfi);
                 auto const& rho = rhotime.array(rho_mfi);
                 auto const& temp = tmf.array(rho_mfi);
@@ -1913,55 +2221,39 @@ NavierStokes::calc_divu (Real      time,
                 auto const& ebfactory = dynamic_cast<EBFArrayBoxFactory const&>(Factory());
                 auto const& flagfab = ebfactory.getMultiEBCellFlagFab()[rho_mfi];
 
-                if (flagfab.getType(bx) == FabType::covered)
-                {
-                    amrex::ParallelFor(bx, [div]
-                    AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-                    {
-                        div( i, j, k ) = COVERED_VAL;
+                if (flagfab.getType(bx) == FabType::covered) {
+                    amrex::ParallelFor(bx, [div] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                        div(i, j, k) = COVERED_VAL;
                     });
-                }
-                else if (flagfab.getType(bx) != FabType::regular)
-                {
+                } else if (flagfab.getType(bx) != FabType::regular) {
                     auto vfrac = ebfactory.getVolFrac().const_array(rho_mfi);
 
-                    amrex::ParallelFor(bx, [div, rho, temp, vfrac]
-                    AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-                    {
-                        if ( vfrac(i,j,k) > 0.0 )
-                        {
-                            div(i,j,k) /= ( rho(i,j,k)*temp(i,j,k) );
-                        }
-                        else
-                        {
-                            div(i,j,k) = COVERED_VAL;
+                    amrex::ParallelFor(bx, [div, rho, temp, vfrac] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                        if (vfrac(i, j, k) > 0.0) {
+                            div(i, j, k) /= (rho(i, j, k) * temp(i, j, k));
+                        } else {
+                            div(i, j, k) = COVERED_VAL;
                         }
                     });
-                }
-                else
+                } else
 #endif
                 {
-                    amrex::ParallelFor(bx, [div, rho, temp]
-                    AMREX_GPU_DEVICE (int i, int j, int k) noexcept
-                    {
-                        div(i,j,k) /= ( rho(i,j,k)*temp(i,j,k) );
+                    amrex::ParallelFor(bx, [div, rho, temp] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                        div(i, j, k) /= (rho(i, j, k) * temp(i, j, k));
                     });
                 }
             }
-        }
-        else
-        {
+        } else {
+            // Print() << "divu set to ZERO!" << std::endl;
             divu.setVal(0);
         }
     }
 }
 
-void
-NavierStokes::getViscTerms (MultiFab& visc_terms,
-                            int       src_comp,
-                            int       ncomp,
-                            Real      time)
-{
+void NavierStokes::getViscTerms(MultiFab& visc_terms,
+                                int src_comp,
+                                int ncomp,
+                                Real time) {
     BL_PROFILE("NavierStokes::getViscTerms()");
     //
     // The logic below for selecting between scalar or tensor solves does
@@ -1969,10 +2261,9 @@ NavierStokes::getViscTerms (MultiFab& visc_terms,
     // or Zvel
     //
 #ifdef AMREX_DEBUG
-    if (src_comp<AMREX_SPACEDIM && (src_comp!=Xvel || ncomp<AMREX_SPACEDIM))
-    {
-      Print() << "src_comp=" << src_comp << "   ncomp=" << ncomp << '\n';
-      Error("must call NavierStokes::getViscTerms with all three velocity components");
+    if (src_comp < AMREX_SPACEDIM && (src_comp != Xvel || ncomp < AMREX_SPACEDIM)) {
+        Print() << "src_comp=" << src_comp << "   ncomp=" << ncomp << '\n';
+        Error("must call NavierStokes::getViscTerms with all three velocity components");
     }
 #endif
     //
@@ -1987,12 +2278,9 @@ NavierStokes::getViscTerms (MultiFab& visc_terms,
     //
     // Get Velocity Viscous Terms
     //
-    if (src_comp == Xvel && !is_diffusive[Xvel])
-    {
-        visc_terms.setVal(0.0,0,ncomp,nGrow);
-    }
-    else if (src_comp == Xvel && is_diffusive[Xvel])
-    {
+    if (src_comp == Xvel && !is_diffusive[Xvel]) {
+        visc_terms.setVal(0.0, 0, ncomp, nGrow);
+    } else if (src_comp == Xvel && is_diffusive[Xvel]) {
         diffusive = true;
 
         FluxBoxes fb;
@@ -2001,25 +2289,22 @@ NavierStokes::getViscTerms (MultiFab& visc_terms,
         viscosity = fb.define(this);
         getViscosity(viscosity, time);
 
-        auto whichTime = which_time(State_Type,time);
+        auto whichTime = which_time(State_Type, time);
         AMREX_ASSERT(whichTime == AmrOldTime || whichTime == AmrNewTime);
 
         auto* viscosityCC = (whichTime == AmrOldTime ? viscn_cc : viscnp1_cc);
 
-        diffusion->getTensorViscTerms(visc_terms,time,viscosity,viscosityCC,0);
+        diffusion->getTensorViscTerms(visc_terms, time, viscosity, viscosityCC, 0);
     }
     //
     // Get Scalar Diffusive Terms
     //
-    const int first_scal = (src_comp==Xvel) ? AMREX_SPACEDIM : src_comp;
-    const int num_scal   = (src_comp==Xvel) ? ncomp-AMREX_SPACEDIM : ncomp;
+    const int first_scal = (src_comp == Xvel) ? AMREX_SPACEDIM : src_comp;
+    const int num_scal = (src_comp == Xvel) ? ncomp - AMREX_SPACEDIM : ncomp;
 
-    if (num_scal > 0)
-    {
-        for (int icomp = first_scal; icomp < first_scal+num_scal; icomp++)
-        {
-            if (is_diffusive[icomp])
-            {
+    if (num_scal > 0) {
+        for (int icomp = first_scal; icomp < first_scal + num_scal; icomp++) {
+            if (is_diffusive[icomp]) {
                 diffusive = true;
 
                 int rho_flag = Diffusion::set_rho_flag(diffusionType[icomp]);
@@ -2030,19 +2315,17 @@ NavierStokes::getViscTerms (MultiFab& visc_terms,
                 cmp_diffn = fb.define(this);
                 getDiffusivity(cmp_diffn, time, icomp, 0, 1);
 
-                diffusion->getViscTerms(visc_terms,src_comp,icomp,
-                                        time,rho_flag,cmp_diffn,0);
-            }
-            else {
-                visc_terms.setVal(0.0,icomp-src_comp,1,nGrow);
+                diffusion->getViscTerms(visc_terms, src_comp, icomp,
+                                        time, rho_flag, cmp_diffn, 0);
+            } else {
+                visc_terms.setVal(0.0, icomp - src_comp, 1, nGrow);
             }
         }
     }
     //
     // Ensure consistent grow cells
     //
-    if (diffusive && nGrow > 0)
-    {
+    if (diffusive && nGrow > 0) {
         visc_terms.FillBoundary(0, ncomp, geom.periodicity());
         Extrapolater::FirstOrderExtrap(visc_terms, geom, 0, ncomp);
     }
@@ -2058,32 +2341,50 @@ NavierStokes::getViscTerms (MultiFab& visc_terms,
 // for EB) and getViscosity/Diffusivity should interpolate those to faces (or
 // face-centroids for EB).
 //
-void
-NavierStokes::calcViscosity (const Real time,
-                             const Real /*dt*/,
-                             const int  /*iteration*/,
-                             const int  /*ncycle*/)
-{
-    if (is_diffusive[Xvel])
-    {
-        if (visc_coef[Xvel] >= 0.0)
-        {
-            auto whichTime = which_time(State_Type,time);
+void NavierStokes::calcViscosity(const Real time,
+                                 const Real /*dt*/,
+                                 const int /*iteration*/,
+                                 const int /*ncycle*/) {
+    if (is_diffusive[Xvel]) {
+        if (visc_coef[Xvel] >= 0.0) {
+            auto whichTime = which_time(State_Type, time);
             AMREX_ASSERT(whichTime == AmrOldTime || whichTime == AmrNewTime);
 
             auto* visc = (whichTime == AmrOldTime ? viscn_cc : viscnp1_cc);
-            visc->setVal(visc_coef[Xvel], 0, visc->nComp(), visc->nGrow());
-        }
-        else
-        {
+
+
+            // NOJUS VOF AVERAGING
+            Print() << "RUNNING calcViscosity with VOF_status = " << VOF_status << std::endl;
+            // CHANGE THREE
+            if (change_three == true and VOF_status == 1) {
+                for (MFIter mfi(*visc, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                    const auto& bx = mfi.growntilebox();
+                    const auto& visc_array = visc->array(mfi);
+                    const MultiFab& S_old = get_old_data(State_Type);
+                    const auto& volfrac_array = S_old[mfi].const_array(Tracer);
+
+                    amrex::ParallelFor(bx, visc_array.nComp(), [visc_array, volfrac_array, this] AMREX_GPU_DEVICE(int i, int j, int k, int n) noexcept {
+                        visc_array(i, j, k, n) = VOF_AVERAGING("viscosity", "linear", volfrac_array(i, j, k));
+                    });
+                }
+
+
+
+            }
+            // CHANGE THREE END
+            else {
+                visc->setVal(visc_coef[Xvel], 0, visc->nComp(), visc->nGrow());
+            }
+
+
+
+        } else {
             Abort("NavierStokes::calcViscosity() : must have velocity visc_coef >= 0.0");
         }
     }
 }
 
-void
-NavierStokes::calcDiffusivity (const Real time)
-{
+void NavierStokes::calcDiffusivity(const Real time) {
     //
     // NOTE:  In the diffusivity
     //        arrays, there is an offset since no diffusivity array
@@ -2091,97 +2392,229 @@ NavierStokes::calcDiffusivity (const Real time)
     //        component Density+1 in the state corresponds to component
     //        0 in the arrays diffn and diffnp1.
     //
-    int src_comp = Density+1;
-    int ncomp = NUM_STATE - AMREX_SPACEDIM -1;
+    const MultiFab& S_old = get_old_data(State_Type);
+    int src_comp = Density + 1;
+    int ncomp = NUM_STATE - AMREX_SPACEDIM - 1;
 
-    const TimeLevel whichTime = which_time(State_Type,time);
+    const TimeLevel whichTime = which_time(State_Type, time);
     AMREX_ASSERT(whichTime == AmrOldTime || whichTime == AmrNewTime);
 
+    Print() << "RUNNING calcDiffusivity with VOF_status = " << VOF_status << std::endl;
+
     MultiFab* diff = (whichTime == AmrOldTime ? diffn_cc : diffnp1_cc);
-    for (int comp=src_comp; comp<src_comp+ncomp; comp++)
-    {
+    for (int comp = src_comp; comp < src_comp + ncomp; comp++) {
         int diff_comp = comp - Density - 1;
 
-        if (is_diffusive[comp])
-        {
-            if (visc_coef[comp] >= 0.0)
-            {
-          diff->setVal(visc_coef[comp], diff_comp, 1, diff->nGrow());
+        if (is_diffusive[comp]) {
+            static int firsttime = 0;
+            // CHANGE FOUR
+            if (VOF_status == 0 or firsttime++ == 0 or change_four == false) {
+
+                if (is_diffusive[comp]) {
+                    if (visc_coef[comp] >= 0.0) {
+                        diff->setVal(visc_coef[comp], diff_comp, 1, diff->nGrow());
+                    } else {
+                        Abort("NavierStokes::calcDiffusivity() : must have scalar diff_coefs >= 0.0");
+                    }
+                }
+            } else if (VOF_status == 1) {
+                for (MFIter mfi(*diff, TilingIfNotGPU()); mfi.isValid(); ++mfi) {
+                    const auto& bx = mfi.growntilebox();
+                    const auto& diff_array = diff->array(mfi);
+
+                    const auto& volfrac_array = S_old[mfi].const_array(Tracer);
+
+                    amrex::ParallelFor(bx, [diff_array, volfrac_array, this, diff_comp, comp] AMREX_GPU_DEVICE(int i, int j, int k) noexcept {
+                        // diff_array(i, j, k, diff_comp) = comp == 3 ? 3 : 4;
+
+                        std::string variable = "lambda";
+                        // diff_array(i, j, k, diff_comp) = j < 3 ? 10.0 : 100.0;
+                        diff_array(i, j, k, diff_comp) = VOF_AVERAGING(variable, "linear", volfrac_array(i, j, k));
+                        // diff_array(i, j, k, diff_comp) = 0.0;
+                    });
+                }
+            } else {
+                amrex::Abort("NavierStokes::calcDiffusivity() : invalid VOF_status");
             }
-            else
-            {
+        }
+        // END CHANGE FOUR
+    }
+}
+
+void NavierStokes::calcDiffusivity2(const Real time) {
+    //
+    // NOTE:  In the diffusivity
+    //        arrays, there is an offset since no diffusivity array
+    //        is kept for the velocities or the density.  So, the scalar
+    //        component Density+1 in the state corresponds to component
+    //        0 in the arrays diffn and diffnp1.
+    //
+    int src_comp = Density + 1;
+    int ncomp = NUM_STATE - AMREX_SPACEDIM - 1;
+
+    const TimeLevel whichTime = which_time(State_Type, time);
+    AMREX_ASSERT(whichTime == AmrOldTime || whichTime == AmrNewTime);
+
+    auto* diff = (whichTime == AmrOldTime ? diffn_cc : diffnp1_cc);
+    for (int comp = src_comp; comp < src_comp + ncomp; comp++) {
+        int diff_comp = comp - Density - 1;
+
+        // NOJUS AVERAGING VOF
+        if (is_diffusive[comp]) {
+            if (visc_coef[comp] >= 0.0) {
+                diff->setVal(visc_coef[comp], diff_comp, 1, diff->nGrow());
+            } else {
                 Abort("NavierStokes::calcDiffusivity() : must have scalar diff_coefs >= 0.0");
             }
         }
     }
 }
 
-void
-NavierStokes::getViscosity (MultiFab* viscosity[AMREX_SPACEDIM],
-                            const Real time)
-{
-    // //
-    // // Select time level to work with (N or N+1)
-    // //
-    // const TimeLevel whichTime = which_time(State_Type,time);
-    // AMREX_ASSERT(whichTime == AmrOldTime || whichTime == AmrNewTime);
+void NavierStokes::getViscosity(MultiFab* viscosity[AMREX_SPACEDIM],
+                                const Real time) {
+    Print() << "RUNNING getViscosity with VOF_status = " << VOF_status << std::endl;
 
-    // MultiFab *visc = (whichTime == AmrOldTime ? viscn_cc : viscnp1_cc);
+    if (change_five && VOF_status == 1) {
+        MultiFab& ccVisc = (which_time(State_Type, time) == AmrOldTime
+                                ? *viscn_cc
+                                : *viscnp1_cc);
 
-    // For non-const viscosity, uncomment above and add interp from
-    // cell-center/centroid to faces.
-    // But here we simply do constant viscosity.
+        ccVisc.FillBoundary(0, ccVisc.nComp(), geom.periodicity());
+        Extrapolater::FirstOrderExtrap(ccVisc, geom, 0, ccVisc.nComp());
 
-    for (int dir=0; dir<AMREX_SPACEDIM; dir++) {
-      viscosity[dir]->setVal(visc_coef[Xvel], 0, viscosity[dir]->nComp(), viscosity[dir]->nGrow());
-    }
-
-    if (do_LES)
-    {
-      FluxBoxes mu_LES(this,1,0);
-      MultiFab** mu_LES_mf = mu_LES.get();
-      for (int dir=0; dir<AMREX_SPACEDIM; dir++) {
-    mu_LES_mf[dir]->setVal(0., 0, mu_LES_mf[dir]->nComp(), mu_LES_mf[dir]->nGrow());
-      }
-
-      NavierStokesBase::calc_mut_LES(mu_LES_mf,time);
-
-      for (int dir=0; dir<AMREX_SPACEDIM; dir++) {
-    MultiFab::Add(*viscosity[dir], *mu_LES_mf[dir], 0, 0, 1, 0);
-      }
+        amrex::Array<MultiFab*, AMREX_SPACEDIM> faceVisc{
+            AMREX_D_DECL(viscosity[0],
+                         viscosity[1],
+                         viscosity[2])};
+        average_cellcenter_to_face(faceVisc, ccVisc, geom,
+                                   /*ncomp=*/1,
+                                   /*nodal=*/true);
+    } else {
+        // constant-viscosity fallback
+        for (int dir = 0; dir < AMREX_SPACEDIM; ++dir) {
+            viscosity[dir]->setVal(visc_coef[Xvel], 0, viscosity[dir]->nComp(), viscosity[dir]->nGrow());
+        }
     }
 }
 
-void
-NavierStokes::getDiffusivity (MultiFab* diffusivity[AMREX_SPACEDIM],
-                              const Real /*time*/,
-                              const int state_comp,
-                              const int dst_comp,
-                              const int ncomp)
-{
-    AMREX_ASSERT(state_comp > Density);
-    // //
-    // // Pick correct component in the diffn/diffnp1 array
-    // //
-    // int diff_comp = state_comp - Density - 1;
-    // //
-    // // Select time level to work with (N or N+1)
-    // //
-    // const TimeLevel whichTime = which_time(State_Type,time);
-    // AMREX_ASSERT(whichTime == AmrOldTime || whichTime == AmrNewTime);
+// void NavierStokes::getViscosity(MultiFab* viscosity[AMREX_SPACEDIM],
+//                                 const Real time) {
 
-    // MultiFab *diff = (whichTime == AmrOldTime ? diffn_cc : diffnp1_cc);
+//     Print() << "RUNNING getViscosity with VOF_status = " << VOF_status << std::endl;
+//     // CHANGE FIVE
+//     if (change_five == true and VOF_status == 1) {
+//         const TimeLevel whichTime = which_time(State_Type, time);
+//         AMREX_ASSERT(whichTime == AmrOldTime || whichTime == AmrNewTime);
 
-    // For non-const diffusivity, uncomment above and add interp from
-    // cell-center/centroid to faces.
-    // But here we simply do constant diffusivity.
+//         MultiFab* visc = (whichTime == AmrOldTime ? viscn_cc : viscnp1_cc);
 
-    for (int dir = 0; dir < AMREX_SPACEDIM; dir++)
-    {
-        for (int n = 0; n < ncomp; n++)
-        {
-            // Each scalar has it's own diffusivity in the visc_coef array, so must do 1 at a time
-            diffusivity[dir]->setVal(visc_coef[state_comp+n], dst_comp+n, 1, diffusivity[dir]->nGrow());
+//         average_cellcenter_to_face(Array<MultiFab*, AMREX_SPACEDIM>{{AMREX_D_DECL(viscosity[0], viscosity[1], viscosity[2])}}, *visc, geom, visc->nComp(), true);
+
+
+
+//     }
+//     // END CHANGE FIVE
+//     else {
+//         // For non-const viscosity, uncomment above and add interp from
+//         // cell-center/centroid to faces.
+//         // But here we simply do constant viscosity.
+
+//         // NOJUS COMMENT THIS OUT
+//         for (int dir = 0; dir < AMREX_SPACEDIM; dir++) {
+//             viscosity[dir]->setVal(visc_coef[Xvel], 0, viscosity[dir]->nComp(), viscosity[dir]->nGrow());
+//         }
+//         // end comment
+//     }
+
+//     if (do_LES) {
+//         FluxBoxes mu_LES(this, 1, 0);
+//         MultiFab** mu_LES_mf = mu_LES.get();
+//         for (int dir = 0; dir < AMREX_SPACEDIM; dir++) {
+//             mu_LES_mf[dir]->setVal(0., 0, mu_LES_mf[dir]->nComp(), mu_LES_mf[dir]->nGrow());
+//         }
+
+//         NavierStokesBase::calc_mut_LES(mu_LES_mf, time);
+
+//         for (int dir = 0; dir < AMREX_SPACEDIM; dir++) {
+//             MultiFab::Add(*viscosity[dir], *mu_LES_mf[dir], 0, 0, 1, 0);
+//         }
+//     }
+// }
+
+void printMultiFab(const amrex::MultiFab& mf,
+                   const std::string& name = "",
+                   int comp = 0, int dir = 0) {
+    static int counter = 0;
+
+    // for (int dir = 0; dir < AMREX_SPACEDIM; ++dir) {
+    // You indicated you have one MultiFab per direction;
+    // if you instead want to print the same mf for each dir,
+    // just remove this outer loop.
+    const amrex::MultiFab& mf_dir = mf;
+
+    for (amrex::MFIter mfi(mf_dir); mfi.isValid(); ++mfi) {
+        const amrex::Box bx = mfi.validbox();
+        auto const& arr = mf_dir.array(mfi);
+
+        for (amrex::IntVect iv = bx.smallEnd(); iv <= bx.bigEnd(); bx.next(iv)) {
+            Real v = arr(iv, comp);
+            std::cout
+                << (name.empty() ? "" : name + " ")
+                << "dir=" << dir
+                << " cell=(" << iv[0]
+                << (AMREX_SPACEDIM > 1 ? "," + std::to_string(iv[1]) : "")
+                << (AMREX_SPACEDIM > 2 ? "," + std::to_string(iv[2]) : "")
+                << ") value=" << v
+                << "\n";
         }
     }
+    // }
+}
+
+void NavierStokes::getDiffusivity(MultiFab* diffusivity[AMREX_SPACEDIM],
+                                  const Real time,
+                                  const int state_comp,
+                                  const int dst_comp,
+                                  const int ncomp) {
+    AMREX_ASSERT(state_comp > Density);
+
+    Print() << "RUNNING getDiffusivity with VOF_status = " << VOF_status << std::endl;
+    if (VOF_status == 1) {
+        // //
+        // // Pick correct component in the diffn/diffnp1 array
+        // //
+        int diff_comp = state_comp - Density - 1;
+        // //
+        // // Select time level to work with (N or N+1)
+        // //
+        const TimeLevel whichTime = which_time(State_Type, time);
+        AMREX_ASSERT(whichTime == AmrOldTime || whichTime == AmrNewTime);
+
+
+        MultiFab* diff = (whichTime == AmrOldTime ? diffn_cc : diffnp1_cc);
+
+        MultiFab diff_alias_mf(*diff, amrex::make_alias, diff_comp, ncomp);
+
+        diff_alias_mf.FillBoundary(0, ncomp, geom.periodicity());
+        Extrapolater::FirstOrderExtrap(diff_alias_mf, geom, 0, ncomp);
+        average_cellcenter_to_face(Array<MultiFab*, AMREX_SPACEDIM>{{AMREX_D_DECL(diffusivity[0], diffusivity[1], diffusivity[2])}}, diff_alias_mf, geom, ncomp, true);
+
+    }
+
+    else {
+        // COMMENT OUT
+        for (int dir = 0; dir < AMREX_SPACEDIM; dir++) {
+            for (int n = 0; n < ncomp; n++) {
+                // Each scalar has it's own diffusivity in the visc_coef array, so must do 1 at a time
+                diffusivity[dir]->setVal(visc_coef[state_comp + n], dst_comp + n, 1, diffusivity[dir]->nGrow());
+                // Print() << "Setting val as " << visc_coef[state_comp + n] << std::endl;
+            }
+        }
+    }
+    // Print() << "diffusivity data print with state_comp = " << state_comp << ": " << std::endl;
+    // for (int dir = 0; dir < AMREX_SPACEDIM; dir++) {
+    //     printMultiFab(*diffusivity[dir],
+    //                   "diffusivity[dir]",
+    //                   dst_comp, dir);
+    // }
 }

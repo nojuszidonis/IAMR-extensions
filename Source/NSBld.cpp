@@ -10,8 +10,8 @@ using namespace amrex;
 
 NSBld nsbld;
 
-LevelBld* getLevelBld()
-{
+
+LevelBld* getLevelBld() {
     return &nsbld;
 }
 
@@ -19,27 +19,21 @@ LevelBld* getLevelBld()
 // -----   NSBld class implementation
 // --------------------------------------------------------------------
 
-void
-NSBld::variableSetUp()
-{
+void NSBld::variableSetUp() {
     NavierStokes::variableSetUp();
 }
 
-void
-NSBld::variableCleanUp()
-{
+void NSBld::variableCleanUp() {
     NavierStokes::variableCleanUp();
 }
 
 AmrLevel*
-NSBld::operator()()
-{
+NSBld::operator()() {
     return new NavierStokes;
 }
 
 AmrLevel*
-NSBld::operator()(Amr &papa, int lev, const Geometry &level_geom,
-                  const BoxArray &ba, const DistributionMapping& dm, Real time)
-{
+NSBld::operator()(Amr& papa, int lev, const Geometry& level_geom,
+                  const BoxArray& ba, const DistributionMapping& dm, Real time) {
     return new NavierStokes(papa, lev, level_geom, ba, dm, time);
 }
